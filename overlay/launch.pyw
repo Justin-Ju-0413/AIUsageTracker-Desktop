@@ -16,6 +16,7 @@ from importlib.util import find_spec
 
 APP = os.path.dirname(os.path.abspath(__file__))
 LOCAL_DATA = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+ROAMING_DATA = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
 MONITOR = os.path.join(APP, "Monitor", "AIUsageTracker.Monitor.exe")
 DASHBOARD = os.path.join(APP, "dashboard.py")
 EDGE = os.path.join(
@@ -26,8 +27,12 @@ EDGE_PROFILE = os.path.join(APP, "edge-profile")
 PYTHONW = sys.executable
 USER_DOTNET = os.path.join(LOCAL_DATA, "dotnet")
 
-WIDGET = os.environ.get("AI_USAGE_TRACKER_COLLECTOR") or os.path.join(
+WIDGET_OVERRIDE = os.environ.get("AI_USAGE_TRACKER_COLLECTOR")
+WIDGET = WIDGET_OVERRIDE or os.path.join(
     LOCAL_DATA, "Programs", "TokenUsageWidget", "token-usage-widget.exe"
+)
+WIDGET_LAUNCHER = os.path.join(
+    ROAMING_DATA, "token-usage-widget", "codex-sync", "StartTokenMonitor.exe",
 )
 WIDGET_HOST = os.path.join(APP, "widget_host.py")
 WIDGET_PY = os.environ.get("AI_USAGE_TRACKER_WIDGET_PYTHON")
@@ -334,12 +339,16 @@ def main():
 
     start_panel(base)
 
-    # Collector: keeps history.json fresh, stays out of the way. A second copy
-    # would add a second tray icon (the one that used to flicker).
-    if process_running(os.path.basename(WIDGET)):
+    # The optional Codex launcher starts both the default widget and its sync process.
+    collector_entry = WIDGET
+    if not WIDGET_OVERRIDE and os.path.isfile(WIDGET_LAUNCHER):
+        collector_entry = WIDGET_LAUNCHER
+    if process_running(os.path.basename(WIDGET)) or (
+        collector_entry != WIDGET and process_running(os.path.basename(collector_entry))
+    ):
         print("collector already running - reusing it")
     elif os.path.isfile(WIDGET):
-        print("collector pid=", spawn(WIDGET, os.path.dirname(WIDGET), base).pid)
+        print("collector pid=", spawn(collector_entry, os.path.dirname(collector_entry), base).pid)
         hide_window("Token 用量", wait=7.0)
     else:
         print("MISSING:", WIDGET)
