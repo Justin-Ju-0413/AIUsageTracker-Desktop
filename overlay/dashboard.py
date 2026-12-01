@@ -22,6 +22,7 @@ HISTORY = os.environ.get("AI_USAGE_TRACKER_HISTORY") or os.path.join(
 )
 API_URL = "http://localhost:5000/api/usage/grouped"
 HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.html")
+LOGO_PATH = os.path.join(os.path.dirname(HTML_PATH), "logo.png")
 PORT = 8765
 ANALYTICS_DAYS = 30
 
@@ -437,7 +438,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):  # noqa: N802
-        if self.path.partition("?")[0] == "/analytics.json":
+        path = self.path.partition("?")[0]
+        if path == "/analytics.json":
             try:
                 payload = build_analytics_payload(read_history())
             except (AttributeError, TypeError, ValueError, OverflowError):
@@ -445,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(payload)
 
         if not self.path.startswith("/data.json"):
-            log("GET %s" % self.path.split("?")[0])
+            log("GET %s" % path)
         if self.path.startswith("/move"):
             dx = dy = 0
             for part in self.path.split("?", 1)[-1].split("&"):
@@ -476,13 +478,17 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
+        is_logo = path == "/logo.png"
         try:
-            with open(HTML_PATH, "rb") as f:
+            with open(LOGO_PATH if is_logo else HTML_PATH, "rb") as f:
                 body = f.read()
         except OSError:
+            if is_logo:
+                self.send_error(404)
+                return
             body = b"<h1>dashboard.html missing</h1>"
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", "image/png" if is_logo else "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
