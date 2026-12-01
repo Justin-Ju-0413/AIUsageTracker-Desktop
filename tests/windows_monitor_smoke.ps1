@@ -25,7 +25,8 @@ if ([Threading.Mutex]::TryOpenExisting("Global\AIUsageTracker_Monitor_$([Environ
     throw 'The Monitor startup mutex already exists.'
 }
 
-$dotnetRoot = Split-Path -Parent (Get-Command dotnet -CommandType Application).Source
+$dotnet = Get-Command dotnet -CommandType Application | Select-Object -First 1 -ExpandProperty Source
+$dotnetRoot = Split-Path -Parent $dotnet
 if (($(& (Join-Path $dotnetRoot 'dotnet.exe') --list-runtimes) -join "`n") -notmatch '(?m)^Microsoft\.AspNetCore\.App 10\.') {
     throw 'Microsoft.AspNetCore.App 10.x is required for the upstream Monitor.'
 }
@@ -51,7 +52,7 @@ $portable = $monitorExe.Directory.Parent.FullName
 
 $sourceRoot = Split-Path -Parent $PSScriptRoot
 $packageDir = Join-Path $work 'package'
-$python = (Get-Command python -CommandType Application).Source
+$python = Get-Command python -CommandType Application | Select-Object -First 1 -ExpandProperty Source
 & $python (Join-Path $sourceRoot 'tools/package_release.py') --version v0.1.0 --output-dir $packageDir | Out-Null
 if ($LASTEXITCODE) { throw 'Could not build the portable overlay.' }
 $overlayDir = Join-Path $work 'overlay-release'
