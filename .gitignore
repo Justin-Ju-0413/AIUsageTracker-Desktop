@@ -1,0 +1,25 @@
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.venv/
+
+# Machine-local settings and collected usage
+.env
+.env.*
+*.log
+*.db
+*.db-wal
+*.db-shm
+**/history.json
+**/widget-pos.json
+
+# Files created by or bundled with the Windows installation
+edge-profile/
+webview-data/
+backup-before-*/
+*.bak-*
+tracker.zip
+/overlay/CLI/
+/overlay/Monitor/
+/overlay/Tracker/
+/overlay/Web/

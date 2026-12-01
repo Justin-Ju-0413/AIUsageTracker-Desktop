@@ -1,0 +1,355 @@
+"""Detached launcher for the unified AI usage panel.
+
+Starts, fully detached from any calling shell:
+  1. AIUsageTracker Monitor   provides quota data on :5000
+  2. Dashboard service        merges quotas + local token logs on :8765
+  3. pywebview or Edge        renders the merged panel in a desktop window
+  4. TokenUsageWidget         updates the local token history, if installed
+
+Proxy env vars are stripped so Codex queries use the system proxy setting.
+"""
+import os
+import subprocess
+import sys
+import time
+from importlib.util import find_spec
+
+APP = os.path.dirname(os.path.abspath(__file__))
+LOCAL_DATA = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+MONITOR = os.path.join(APP, "Monitor", "AIUsageTracker.Monitor.exe")
+DASHBOARD = os.path.join(APP, "dashboard.py")
+EDGE = os.path.join(
+    os.environ.get("ProgramFiles(x86)") or os.environ.get("ProgramFiles") or r"C:\Program Files (x86)",
+    "Microsoft", "Edge", "Application", "msedge.exe",
+)
+EDGE_PROFILE = os.path.join(APP, "edge-profile")
+PYTHONW = sys.executable
+USER_DOTNET = os.path.join(LOCAL_DATA, "dotnet")
+
+WIDGET = os.environ.get("AI_USAGE_TRACKER_COLLECTOR") or os.path.join(
+    LOCAL_DATA, "Programs", "TokenUsageWidget", "token-usage-widget.exe"
+)
+WIDGET_HOST = os.path.join(APP, "widget_host.py")
+WIDGET_PY = os.environ.get("AI_USAGE_TRACKER_WIDGET_PYTHON")
+if not WIDGET_PY and find_spec("webview") is not None:
+    WIDGET_PY = PYTHONW
+DASHBOARD_URL = "http://127.0.0.1:8765"
+DASHBOARD_GEOM = (650, 70, 460, 790)
+
+DETACHED_PROCESS = 0x00000008
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+FLAGS = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+
+PROXY_KEYS = (
+    "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
+    "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+)
+
+
+def clean_env():
+    env = os.environ.copy()
+    for k in PROXY_KEYS:
+        env.pop(k, None)
+    return env
+
+
+def spawn(exe, cwd, env, extra=None):
+    cmd = [exe] + list(extra or [])
+    return subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        creationflags=FLAGS,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+    )
+
+
+def port_open(port, timeout=0.5):
+    """True if something is already listening on 127.0.0.1:port."""
+    import socket
+
+    s = socket.socket()
+    s.settimeout(timeout)
+    try:
+        return s.connect_ex(("127.0.0.1", port)) == 0
+    finally:
+        s.close()
+
+
+def process_running(exe_name):
+    """True if a process with this image name is up (case-insensitive)."""
+    out = subprocess.run(
+        ["tasklist", "/FI", "IMAGENAME eq " + exe_name, "/FO", "CSV", "/NH"],
+        capture_output=True, text=True, errors="ignore",
+    ).stdout or ""
+    return exe_name.lower() in out.lower()
+
+
+def pin_window(title_prefix, geom, wait=5.0):
+    """Move a top-level window to a fixed on-screen box (physical pixels)."""
+    time.sleep(wait)
+    import ctypes
+    from ctypes import wintypes
+
+    u = ctypes.windll.user32
+    try:
+        u.SetProcessDPIAware()
+    except Exception:
+        pass
+
+    prefixes = (title_prefix,) if isinstance(title_prefix, str) else tuple(title_prefix)
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(h, l):
+        buf = ctypes.create_unicode_buffer(256)
+        u.GetWindowTextW(h, buf, 256)
+        if u.IsWindowVisible(h) and any(buf.value.startswith(p) for p in prefixes):
+            found.append(h)
+        return True
+
+    u.EnumWindows(cb, 0)
+    if not found:
+        print("window not found:", prefixes)
+        return False
+    x, y, w, h = geom
+    u.SetWindowPos(found[0], 0, x, y, w, h, 0x0040)  # SWP_SHOWWINDOW
+    print("pinned", prefixes, geom)
+    return True
+
+
+def make_widget(title_prefix, geom, wait=8.0, radius=14, crop_top=32):
+    """Turn the Edge app window into a frameless desktop widget.
+
+    Edge draws its own caption, so WS_CAPTION tricks and DWM dyes are both
+    unreliable. SetWindowRgn is neither: it clips the window's visible region
+    at the Win32 level, so the caption band simply ceases to exist - clicks
+    there fall through, nothing is drawn. geom = final on-screen page area;
+    the Edge window is created (crop_top + geom.h) tall at y - crop_top.
+    """
+    # poll for the window: a cold Edge start can easily take over 30 s
+    time.sleep(wait)
+    import ctypes
+    from ctypes import wintypes
+
+    u = ctypes.windll.user32
+    gdi = ctypes.windll.gdi32
+    # HWND arguments are pointer-width: without argtypes ctypes passes -1
+    # (HWND_TOPMOST) as a 32-bit int, which fails silently on x64 and leaves the
+    # panel not actually topmost.
+    u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                               ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+    u.SetWindowPos.restype = wintypes.BOOL
+    try:
+        u.SetProcessDPIAware()
+    except Exception:
+        pass
+
+    prefixes = (title_prefix,) if isinstance(title_prefix, str) else tuple(title_prefix)
+    found = []
+    rect = wintypes.RECT()
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(h, l):
+        cls = ctypes.create_unicode_buffer(256)
+        u.GetClassNameW(h, cls, 256)
+        if cls.value != "Chrome_WidgetWin_1":
+            return True
+        buf = ctypes.create_unicode_buffer(256)
+        u.GetWindowTextW(h, buf, 256)
+        if u.IsWindowVisible(h) and any(buf.value.startswith(p) for p in prefixes):
+            found.append(h)
+        return True
+
+    deadline = time.time() + 90
+    while not found and time.time() < deadline:
+        u.EnumWindows(cb, 0)
+        if not found:
+            time.sleep(2)
+    if not found:
+        print("widget window not found:", prefixes)
+        return False
+
+    hwnd = found[0]
+    GWL_EXSTYLE = -20
+    WS_EX_APPWINDOW = 0x00040000
+    WS_EX_TOOLWINDOW = 0x00000080
+
+    # off the taskbar (a widget should not claim app status)
+    ex = u.GetWindowLongW(hwnd, GWL_EXSTYLE)
+    ex = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
+    u.SetWindowLongW(hwnd, GWL_EXSTYLE, ex)
+
+    # dye the caption/border into the page background (#0d0f14).
+    # Works on the untouched Edge window; after stripping WS_CAPTION it is
+    # silently ignored, so keep the styles as Edge created them.
+    dwm = ctypes.windll.dwmapi
+    bg = ctypes.c_uint32(0x00140F0D)   # COLORREF 0x00BBGGRR
+    fg = ctypes.c_uint32(0x00A7938B)   # dim text
+    for attr, color in ((35, bg), (34, bg), (36, fg)):  # caption, border, caption text
+        dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(color), 4)
+
+    # pin on top, then round the widget corners.
+    # NOTE: do NOT clip the caption band away with a partial rgn - Chromium
+    # fails to render the page entirely (grey screen) with a top-clipped rgn.
+    x, y, _w, _h = geom
+    u.SetWindowPos(hwnd, -1, x, y - crop_top, 0, 0, 0x0001 | 0x0002 | 0x0040)  # HWND_TOPMOST  # NOSIZE|NOMOVE|SHOW|TOPMOST
+    u.GetWindowRect(hwnd, ctypes.byref(rect))
+    ww, hh = rect.right - rect.left, rect.bottom - rect.top
+    rgn = gdi.CreateRoundRectRgn(0, 0, ww + 1, hh + 1, radius, radius)
+    if rgn:
+        u.SetWindowRgn(hwnd, rgn, True)
+
+    u.GetWindowRect(hwnd, ctypes.byref(rect))
+    print("widget at", (rect.left, rect.top, rect.right, rect.bottom), "size", (ww, hh))
+    return True
+
+
+def hide_window(title_prefix, wait=6.0):
+    """Hide a window but keep its process alive (collector-only mode)."""
+    time.sleep(wait)
+    import ctypes
+    from ctypes import wintypes
+
+    u = ctypes.windll.user32
+    prefixes = (title_prefix,) if isinstance(title_prefix, str) else tuple(title_prefix)
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(h, l):
+        buf = ctypes.create_unicode_buffer(256)
+        u.GetWindowTextW(h, buf, 256)
+        if any(buf.value.startswith(p) for p in prefixes):
+            found.append(h)
+        return True
+
+    u.EnumWindows(cb, 0)
+    for h in found:
+        u.ShowWindow(h, 0)  # SW_HIDE
+    print("hidden windows:", len(found), prefixes)
+    return bool(found)
+
+
+def window_exists(prefix, timeout=0.0):
+    """Poll for a top-level window whose title starts with prefix."""
+    import ctypes
+    from ctypes import wintypes
+
+    u = ctypes.windll.user32
+    deadline = time.time() + timeout
+
+    while True:
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(h, _l):
+            if u.IsWindowVisible(h):
+                buf = ctypes.create_unicode_buffer(256)
+                u.GetWindowTextW(h, buf, 256)
+                if buf.value.startswith(prefix):
+                    found.append(h)
+            return True
+
+        u.EnumWindows(cb, 0)
+        if found:
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
+def start_panel(base):
+    """Dashboard service + a frameless panel window."""
+    if not os.path.isfile(DASHBOARD):
+        print("MISSING:", DASHBOARD)
+        return
+    # Re-opening the panel from the desktop shortcut must not stack a second
+    # dashboard (the port is already taken) or a second window.
+    if window_exists("AI 用量", timeout=0):
+        print("panel already open - nothing to do")
+        return
+    if port_open(8765):
+        print("dashboard already serving on 8765 - reusing it")
+    elif os.path.isfile(PYTHONW):
+        print("dashboard pid=", spawn(PYTHONW, APP, base, [DASHBOARD]).pid)
+        time.sleep(3)
+    else:
+        print("MISSING:", PYTHONW)
+
+    # 1) pywebview host: a window with no non-client area at all, so the panel
+    #    starts at pixel 0 (the Edge --app window always kept a caption strip
+    #    that Edge paints itself and DWM cannot dye).
+    if WIDGET_PY and os.path.isfile(WIDGET_HOST) and os.path.isfile(WIDGET_PY):
+        print("widget host pid=", spawn(WIDGET_PY, APP, base, [WIDGET_HOST]).pid)
+        if window_exists("AI 用量", timeout=20.0):
+            print("panel ready (pywebview)")
+            return
+        print("pywebview host produced no window; falling back to Edge")
+    else:
+        print("pywebview host unavailable; falling back to Edge")
+
+    # 2) fallback: Edge --app window shaped by make_widget
+    if not os.path.isfile(EDGE):
+        print("MISSING:", EDGE)
+        return
+
+    # A profile left behind by a killed instance restores as a blank page,
+    # so always start the panel from a clean one.
+    import shutil
+
+    shutil.rmtree(EDGE_PROFILE, ignore_errors=True)
+
+    cap = 40  # caption band that gets clipped away by make_widget
+    x, y, w, h = DASHBOARD_GEOM
+    args = [
+        "--app=" + DASHBOARD_URL,
+        "--window-size=%d,%d" % (w, h + cap),
+        "--window-position=%d,%d" % (x, y - cap),
+        "--user-data-dir=" + EDGE_PROFILE,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-sync",
+        "--force-dark-mode",
+        "--disable-features=msEdgeFirstRunExperience,msEdgeSidebarV2",
+    ]
+    print("edge pid=", spawn(EDGE, APP, base, args).pid)
+    make_widget(("AI 用量", "127.0.0.1"), DASHBOARD_GEOM, wait=14.0)
+
+
+def main():
+    base = clean_env()
+
+    if port_open(5000):
+        print("monitor already listening on 5000 - reusing it")
+    elif os.path.isfile(MONITOR):
+        env_m = base.copy()
+        if os.path.isdir(USER_DOTNET):
+            env_m.setdefault("DOTNET_ROOT", USER_DOTNET)
+        print("monitor pid=", spawn(MONITOR, os.path.dirname(MONITOR), env_m).pid)
+    else:
+        print("MISSING:", MONITOR)
+
+    start_panel(base)
+
+    # Collector: keeps history.json fresh, stays out of the way. A second copy
+    # would add a second tray icon (the one that used to flicker).
+    if process_running(os.path.basename(WIDGET)):
+        print("collector already running - reusing it")
+    elif os.path.isfile(WIDGET):
+        print("collector pid=", spawn(WIDGET, os.path.dirname(WIDGET), base).pid)
+        hide_window("Token 用量", wait=7.0)
+    else:
+        print("MISSING:", WIDGET)
+
+    # NOTE: the Tracker.exe always-on-top card was removed at the user's
+    # request — the unified Edge panel already shows the same quota data.
+    # The Monitor service does the actual collection and is unaffected.
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
