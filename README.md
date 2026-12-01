@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/dashboard-demo.png" width="460" alt="AIUsageTracker Desktop 界面，显示 Token 用量概览、订阅额度、七天趋势和模型排行">
+  <img src="docs/assets/dashboard-demo.png" width="460" alt="AIUsageTracker Desktop 界面，显示 Token 用量概览、订阅额度、按年折线图和模型排行">
   <br><sub>实际面板截图，使用合成示例数据。</sub>
 </p>
 
