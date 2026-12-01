@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#faf7ef">
 <meta name="color-scheme" content="light">
 <title>AI 用量</title>
+<link rel="icon" type="image/png" href="/logo.png">
 <style>
 :root {
   color-scheme:light;
@@ -30,7 +31,8 @@ button {background:transparent;border:0}
 .grab {flex:none;padding:7px 14px;border-bottom:1px solid var(--rule);background:#fffbf4;cursor:grab;user-select:none}
 .grab:active {cursor:grabbing}
 h1,h2,p {margin:0}
-h1 {font:600 17px/1.2 var(--serif);white-space:nowrap}
+h1 {display:flex;align-items:center;gap:6px;font:600 17px/1.2 var(--serif);white-space:nowrap}
+.brand-mark {width:22px;height:22px;flex:none}
 .actions {margin-left:auto;gap:4px}
 #stamp {font-size:10.5px;color:var(--soft);font-variant-numeric:tabular-nums}
 .control {border:1px solid var(--rule);border-radius:5px;padding:2px 7px;height:25px;font-size:11px;background:var(--paper)}
@@ -102,7 +104,7 @@ h2 {font:650 16px/1.35 var(--serif);white-space:nowrap}
 </head>
 <body>
 <header class="grab" id="grab">
-  <h1>AI 用量</h1>
+  <h1><img class="brand-mark" src="/logo.png" width="22" height="22" alt="" onerror="this.hidden = true">AI 用量</h1>
   <div class="actions"><span id="stamp" title="用量更新时间">更新中</span>
     <button class="control" id="refresh" title="立即刷新" aria-label="立即刷新">↻</button>
     <button class="control" id="btn-pin" title="切换置顶" aria-pressed="false">置顶</button>
