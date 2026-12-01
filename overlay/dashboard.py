@@ -10,11 +10,13 @@ Run it detached; it keeps itself alive and refreshes the feed on every request.
 import json
 import math
 import os
+import re
 import sys
 import threading
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 ROAMING_DATA = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
 HISTORY = os.environ.get("AI_USAGE_TRACKER_HISTORY") or os.path.join(
@@ -23,8 +25,10 @@ HISTORY = os.environ.get("AI_USAGE_TRACKER_HISTORY") or os.path.join(
 API_URL = "http://localhost:5000/api/usage/grouped"
 HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.html")
 LOGO_PATH = os.path.join(os.path.dirname(HTML_PATH), "logo.png")
+USAGE_CHARTS_PATH = os.path.join(os.path.dirname(HTML_PATH), "usage_charts.js")
 PORT = 8765
 ANALYTICS_DAYS = 30
+MAX_ANALYTICS_DAYS = 366
 
 SOURCE_NAMES = {
     "workbuddy-cn": "WorkBuddy",
@@ -151,31 +155,73 @@ def read_codex_usage():
     return totals
 
 
-def build_analytics_payload(history, now=None, codex_snapshot=None, window_controls=True):
+def parse_iso_day(value):
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError("Expected a YYYY-MM-DD date")
+    return date.fromisoformat(value)
+
+
+def analytics_range(query, today):
+    if not query:
+        return today - timedelta(days=ANALYTICS_DAYS - 1), today
+    params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
+    if set(params) != {"start", "end"} or any(len(values) != 1 for values in params.values()):
+        raise ValueError("Expected one start and one end date")
+    start = parse_iso_day(params["start"][0])
+    end = parse_iso_day(params["end"][0])
+    if start > end or end > today or (end - start).days >= MAX_ANALYTICS_DAYS:
+        raise ValueError("Date range must contain up to 366 past or current days")
+    return start, end
+
+
+def first_recorded_day(records, today):
+    for value in sorted(key for key in records if isinstance(key, str)):
+        try:
+            day = parse_iso_day(value)
+        except ValueError:
+            continue
+        if day > today:
+            break
+        sources = records[value]
+        if isinstance(sources, dict) and any(
+            isinstance(measurement, dict)
+            and (tokens := usage_number(measurement.get("tokens"))) is not None
+            and tokens >= 0
+            for models in sources.values()
+            if isinstance(models, dict)
+            for measurement in models.values()
+        ):
+            return value
+    return None
+
+
+def build_analytics_payload(history, now=None, codex_snapshot=None, window_controls=True, *, date_range=None):
     records = history_days(history)
 
     now = now if now is not None else datetime.now()
     today = now.date()
+    start, end = date_range or analytics_range("", today)
     status = {"state": "unavailable", "checked_at": None, "delta": None}
     cache = {}
     if codex_snapshot is not None:
         status, cache = codex_snapshot
     days = []
-    for offset in range(ANALYTICS_DAYS - 1, -1, -1):
-        date = (today - timedelta(days=offset)).isoformat()
-        rows = analytics_day_rows(records.get(date, {}))
+    for offset in range((end - start).days + 1):
+        day = (start + timedelta(days=offset)).isoformat()
+        rows = analytics_day_rows(records.get(day, {}))
         for row in rows:
             if row["source_id"] == "codex":
-                counted = cache.get((date, row["model"]))
+                counted = cache.get((day, row["model"]))
                 if counted is not None and counted[0] == row["tokens"]:
                     cached = counted[1]
                     if row["input"] is None or cached <= row["input"]:
                         row["cached_input"] = cached
-        days.append({"date": date, "has_records": bool(rows), "rows": rows})
+        days.append({"date": day, "has_records": bool(rows), "rows": rows})
     return {
         "today": today.isoformat(),
         "updated": now.strftime("%H:%M:%S"),
         "history_updated_at": history_timestamp(history),
+        "history_start": first_recorded_day(records, today),
         "codex_check": status,
         "window_controls": window_controls,
         "days": days,
@@ -527,17 +573,24 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):  # noqa: N802
-        path = self.path.partition("?")[0]
+        path, _, query = self.path.partition("?")
         if not self.window_controls and path in {"/move", "/pin", "/close"}:
             return self._json({"error": "此会话未启用桌面窗口操作"}, status=403)
 
         if path == "/analytics.json":
             now = datetime.now()
             try:
+                date_range = analytics_range(query, now.date())
+            except ValueError:
+                return self._json({
+                    "error": "统计日期范围无效", "window_controls": self.window_controls,
+                }, status=400)
+            try:
                 payload = build_analytics_payload(
                     self.load_history(), now=now,
                     codex_snapshot=self.get_codex_snapshot(now.date().isoformat()),
                     window_controls=self.window_controls,
+                    date_range=date_range,
                 )
             except (AttributeError, TypeError, ValueError, OverflowError):
                 return self._json({
@@ -570,17 +623,20 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/data.json":
             return self._json(build_payload(self.load_history(), self.load_quotas()))
 
-        is_logo = path == "/logo.png"
+        asset_path, content_type = {
+            "/logo.png": (LOGO_PATH, "image/png"),
+            "/usage_charts.js": (USAGE_CHARTS_PATH, "application/javascript; charset=utf-8"),
+        }.get(path, (HTML_PATH, "text/html; charset=utf-8"))
         try:
-            with open(LOGO_PATH if is_logo else HTML_PATH, "rb") as f:
+            with open(asset_path, "rb") as f:
                 body = f.read()
         except OSError:
-            if is_logo:
+            if asset_path != HTML_PATH:
                 self.send_error(404)
                 return
             body = b"<h1>dashboard.html missing</h1>"
         self.send_response(200)
-        self.send_header("Content-Type", "image/png" if is_logo else "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

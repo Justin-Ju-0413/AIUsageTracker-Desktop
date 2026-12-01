@@ -136,6 +136,18 @@ try {
         $today[0].model -ne 'gpt-smoke-fixture' -or $today[0].tokens -ne 1234) {
         throw 'The packaged dashboard did not read the synthetic usage record.'
     }
+    $end = [DateTime]::Today
+    $startKey = $end.AddDays(-44).ToString('yyyy-MM-dd')
+    $endKey = $end.ToString('yyyy-MM-dd')
+    $calendarRoute = "/analytics.json?start=$startKey&end=$endKey"
+    $calendar = Wait-SmokeEndpoint $dashboard 8765 $calendarRoute 'Packaged calendar analytics' | ConvertFrom-Json -AsHashtable
+    if ($calendar.days.Count -ne 45 -or $calendar.days[0].date -ne $startKey -or $calendar.days[-1].date -ne $endKey) {
+        throw 'The packaged dashboard did not return the requested calendar range.'
+    }
+    $chartScript = Wait-SmokeEndpoint $dashboard 8765 '/usage_charts.js' 'Packaged charts script'
+    if ($chartScript -notmatch 'UsageCharts') {
+        throw 'The packaged dashboard did not serve its chart code.'
+    }
     $data = Wait-SmokeEndpoint $dashboard 8765 '/data.json' 'Packaged dashboard data' | ConvertFrom-Json -AsHashtable
     if (-not $data.Contains('quota_error') -or $data.quota_error -or $data.quotas.Count -ne $grouped.providers.Count) {
         throw 'The packaged dashboard could not consume the live upstream quota response.'
