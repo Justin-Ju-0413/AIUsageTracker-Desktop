@@ -4,27 +4,37 @@ import argparse
 import sys
 import webbrowser
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "overlay"))
-from dashboard import ANALYTICS_DAYS, Handler, canon_model
+from dashboard import Handler, canon_model
 
 
+@lru_cache(maxsize=2)
 def demo_usage(today):
     days = {}
     cached = {}
     usage_pattern = (665_000, 940_000, 782_000, 1_211_000, 907_000, 1_435_000, 1_752_000)
-    for offset in range(ANALYTICS_DAYS - 1, -1, -1):
-        day = (today - timedelta(days=offset)).isoformat()
-        total = usage_pattern[(today.toordinal() - offset) % len(usage_pattern)]
+    for offset in range(399, -1, -1):
+        usage_date = today - timedelta(days=offset)
+        if offset and usage_date.toordinal() % 17 == 0:
+            continue
+        day = usage_date.isoformat()
+        season = 70 + (usage_date.month * 13 % 48)
+        total = usage_pattern[usage_date.weekday()] * season // 100
         second_model_total = total * 3 // 10
         codex_models = {
             "gpt-5.4": total - second_model_total,
             "gpt-5.3-codex": second_model_total,
         }
-        days[day] = {"codex": {}, "workbuddy-cn": {"DeepSeek V4.1 Flash": token_row(total // 4)}}
+        days[day] = {
+            "codex": {},
+            "workbuddy-cn": {"DeepSeek V4.1 Flash": token_row(total // 4)},
+            "claude-code": {"Claude Sonnet": token_row(total // (5 + usage_date.weekday()))},
+        }
         for model, model_total in codex_models.items():
             row = token_row(model_total)
             days[day]["codex"][model] = row

@@ -37,6 +37,8 @@ jobs:
           if (-not $script.Success) { throw 'Dashboard script was not found' }
           $script.Groups[1].Value | node --check -
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test calendar and chart calculations
+        run: node --test tests/test_usage_charts.js
       - name: Check release archive reproducibility
         run: |
           $first = Join-Path $env:RUNNER_TEMP 'overlay-a'

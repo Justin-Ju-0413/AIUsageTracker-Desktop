@@ -74,9 +74,16 @@ h2 {font:650 16px/1.35 var(--serif);white-space:nowrap}
 .dates {gap:1px;padding:2px;border:1px solid var(--rule);border-radius:6px;background:var(--wash)}
 .dates button {font-size:11px;padding:3px 8px;border-radius:4px;white-space:nowrap}
 .dates [aria-pressed=true] {background:var(--clay);color:#fffaf2}
-#source-filter {max-width:44%;font-size:11.5px;height:25px;border:1px solid var(--rule);border-radius:5px;background:var(--paper);padding:1px 3px}
-.chart-info {min-height:18px;color:var(--soft);font-size:11px}
-#spark {height:65px;display:flex;align-items:stretch;gap:2px;border-bottom:1px solid #b8a897;background:repeating-linear-gradient(to top,transparent 0 20px,#e9e0d3 20px 21px)}
+.scope-controls select {font-size:11.5px;height:27px;border:1px solid var(--rule);border-radius:5px;background:var(--paper);padding:1px 4px}
+#source-filter {max-width:44%}
+.calendar-nav {display:flex;align-items:center;gap:6px;min-width:0}
+.calendar-nav button {width:24px;padding:0;font:16px/1 var(--serif)}
+.calendar-nav button:disabled {opacity:.45}
+.calendar-nav output {color:var(--soft);font-size:11px;text-align:center;font-variant-numeric:tabular-nums}
+.chart-info {min-height:18px;color:var(--soft);font-size:11px;overflow-wrap:anywhere}
+.chart-plane {height:76px;position:relative;border-bottom:1px solid #b8a897;background:repeating-linear-gradient(to top,transparent 0 20px,#e9e0d3 20px 21px)}
+#chart-line {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#spark {position:relative;height:100%;display:flex;align-items:stretch}
 #spark button {height:100%;padding:0;flex:1;min-width:0;display:flex;align-items:flex-end;justify-content:center;position:relative}
 #spark i {pointer-events:none;display:block;width:86%;background:#c18b74;border-radius:2px 2px 0 0}
 #spark button.today i,#spark button[aria-pressed=true] i {background:var(--clay)}
@@ -84,6 +91,17 @@ h2 {font:650 16px/1.35 var(--serif);white-space:nowrap}
 #spark button:hover,#spark button:focus-visible {background:#9164471c}
 #spark button[aria-pressed=true] {outline:1px solid var(--clay);outline-offset:-1px}
 .axis {display:flex;justify-content:space-between;margin-top:3px}
+.pie-layout {display:grid;grid-template-columns:clamp(66px,21vw,88px) minmax(0,1fr);align-items:center;gap:10px}
+.pie-disc {width:100%;aspect-ratio:1;border-radius:50%;margin:auto}
+.pie-legend {list-style:none;margin:0;padding:0;min-width:0}
+.pie-key {display:grid;grid-template-columns:8px minmax(0,1fr) auto auto;align-items:center;gap:5px;width:100%;padding:3px 2px;text-align:left;font-size:11px}
+button.pie-key:hover {background:var(--wash)}
+.pie-color {width:7px;height:7px;border-radius:2px}
+.pie-name {overflow-wrap:anywhere}
+.pie-number,.pie-share {white-space:nowrap;font-variant-numeric:tabular-nums}
+.pie-share {color:var(--soft);min-width:33px;text-align:right}
+.chart-message {display:flex;align-items:baseline;gap:6px;margin-bottom:4px}
+.chart-message .notice {margin-top:0}
 .detail-head {flex-wrap:wrap;gap:4px}
 .tabbar {gap:2px}
 .tabbar button {font-size:12px;padding:3px 7px;color:var(--soft);border-bottom:2px solid transparent}
@@ -132,14 +150,40 @@ h2 {font:650 16px/1.35 var(--serif);white-space:nowrap}
     <button class="more" id="quota-toggle" aria-controls="quotas" aria-expanded="false" hidden></button>
     <p id="status-quota" class="notice" role="status" hidden></p>
   </section>
-  <section class="block" aria-label="用量趋势">
-    <div class="section-head"><h2>用量趋势</h2><span class="section-aside" id="chart-period"></span></div>
-    <div class="scope-controls"><div class="dates" aria-label="统计范围">
-      <button data-range="1" aria-pressed="true">今日</button><button data-range="7" aria-pressed="false">近 7 天</button><button data-range="15" aria-pressed="false">近 15 天</button><button data-range="30" aria-pressed="false">近 30 天</button>
-    </div><select id="source-filter" aria-label="数据源"><option value="">全部来源</option></select></div>
+  <section class="block" aria-labelledby="chart-heading">
+    <div class="section-head"><h2 id="chart-heading">用量趋势</h2><span class="section-aside" id="chart-period"></span></div>
+    <div class="scope-controls">
+      <select id="period-mode" aria-label="周期视图">
+        <option value="rolling">快捷范围</option><option value="week">按周</option><option value="month">按月</option><option value="year">按年</option>
+      </select>
+      <div id="rolling-ranges" class="dates" role="group" aria-label="快捷统计范围">
+        <button data-range="1" aria-pressed="true">今日</button><button data-range="7" aria-pressed="false">近 7 天</button><button data-range="15" aria-pressed="false">近 15 天</button><button data-range="30" aria-pressed="false">近 30 天</button>
+      </div>
+      <div id="calendar-nav" class="calendar-nav" hidden>
+        <button id="period-prev" class="control" aria-label="上一周期">‹</button>
+        <output id="calendar-label" aria-live="polite"></output>
+        <button id="period-next" class="control" aria-label="下一周期">›</button>
+      </div>
+    </div>
+    <div class="scope-controls">
+      <div class="dates" role="group" aria-label="图表类型">
+        <button data-chart="bar" aria-pressed="true">柱状图</button><button data-chart="line" aria-pressed="false">折线图</button><button data-chart="pie" aria-pressed="false">饼图</button>
+      </div>
+      <select id="source-filter" aria-label="数据源"><option value="">全部来源</option></select>
+    </div>
+    <div id="calendar-message" class="chart-message" hidden><p id="calendar-status" class="notice" role="status"></p><button id="calendar-retry" class="back" hidden>重试</button></div>
     <div id="chart-info" class="chart-info"></div>
-    <div id="spark" role="group" aria-label="每日 Token，可选择日期"></div>
-    <div class="axis"><span id="axis-start"></span><span id="axis-end"></span></div>
+    <div id="trend-chart">
+      <div id="chart-plane" class="chart-plane">
+        <canvas id="chart-line" aria-hidden="true" hidden></canvas>
+        <div id="spark" role="group" aria-label="每日 Token，可选择日期"></div>
+      </div>
+      <div class="axis"><span id="axis-start"></span><span id="axis-end"></span></div>
+    </div>
+    <div id="pie-chart" class="pie-layout" hidden>
+      <div id="pie-disc" class="pie-disc" aria-hidden="true"></div>
+      <ul id="pie-legend" class="pie-legend" aria-label="用量占比明细"></ul>
+    </div>
   </section>
   <section class="block" aria-label="用量明细">
     <div class="detail-head"><h2>用量明细</h2><div class="tabbar" role="tablist" aria-label="明细类型">
@@ -152,6 +196,7 @@ h2 {font:650 16px/1.35 var(--serif);white-space:nowrap}
     <button class="more" id="more" aria-controls="details-list" aria-expanded="false" hidden></button>
   </section>
 </main>
+<script src="/usage_charts.js"></script>
 <script>
 
 'use strict';
@@ -188,52 +233,75 @@ function status(id,message) {
   if (node.textContent !== message) node.textContent = message;
 }
 const demoMode = new URLSearchParams(window.location.search).get('demo') === '1';
-const state = {days:[], today:'', updated:'', historyUpdatedAt:null, codexCheck:null, hasUsage:false,
+const {period, shift, buckets, pieSlices, pieGradient, linePoints} = UsageCharts;
+const isoDay = /^\d{4}-\d{2}-\d{2}$/;
+const state = {days:[], today:'', updated:'', historyUpdatedAt:null, historyStart:null, codexCheck:null, hasUsage:false,
   windowControls:null, quota:null, quotaOpen:false,
-  range:1, source:'', day:'', tab:'sources', allRows:false, expanded:'', chartFocus:''};
+  calendarMode:'rolling', calendarAnchor:'', calendarData:null, calendarFailure:'', chartType:'bar',
+  range:1, source:'', sourceName:'', day:'', tab:'sources', allRows:false, expanded:'', chartFocus:''};
 let loading = false;
+let calendarRequest = null;
 const amount = rows => rows.reduce((sum, row) => sum + row.tokens, 0);
-function normalize(data) {
-  if (!data || !/^\d{4}-\d{2}-\d{2}$/.test(data.today) || !Array.isArray(data.days))
+function normalize(data, range) {
+  if (!data || !isoDay.test(data.today) || !Array.isArray(data.days))
     throw Error('用量格式无效');
   const indexed = new Map();
   for (const day of data.days) {
-    if (!day || !Array.isArray(day.rows) || typeof day.has_records !== 'boolean') throw Error('日期数据无效');
+    if (!day || !isoDay.test(day.date) || indexed.has(day.date) || !Array.isArray(day.rows) ||
+        typeof day.has_records !== 'boolean') throw Error('日期数据无效');
     for (const row of day.rows) {
       if (!row || typeof row.source_id !== 'string' || typeof row.model !== 'string' ||
           !Number.isFinite(row.tokens) || row.tokens < 0) throw Error('用量数据无效');
     }
     indexed.set(day.date,day);
   }
-  const last = Date.parse(data.today + 'T00:00:00Z');
-  if (!Number.isFinite(last)) throw Error('日期无效');
-  const days = Array.from({length:30}, (_,i) => {
-    const date = new Date(last - (29-i)*86400000).toISOString().slice(0,10);
+  const last = Date.parse((range?.end || data.today) + 'T00:00:00Z');
+  const first = range ? Date.parse(range.start + 'T00:00:00Z') : last - 29*86400000;
+  if (!Number.isFinite(last) || !Number.isFinite(first) || first > last) throw Error('日期无效');
+  const length = (last-first)/86400000 + 1;
+  if (range && (indexed.size !== length || data.days.some(d=>d.date < range.start || d.date > range.end)))
+    throw Error('周期数据不完整');
+  const days = Array.from({length}, (_,i) => {
+    const date = new Date(first + i*86400000).toISOString().slice(0,10);
     return indexed.get(date) || {date,has_records:false,rows:[]};
   });
   return {
     today:data.today, updated:String(data.updated || ''), days,
+    historyStart:typeof data.history_start === 'string' && isoDay.test(data.history_start) ? data.history_start :
+      (days.find(day=>day.has_records)?.date || null),
     historyUpdatedAt:data.history_updated_at ?? null, codexCheck:data.codex_check ?? null
   };
 }
 const selectedRows = day => state.source ? day.rows.filter(r => r.source_id === state.source) : day.rows;
 const hasSelectedRecords = day => state.source ? selectedRows(day).length > 0 : day.has_records;
-const periodDays = () => state.days.slice(-state.range);
-const chartDays = () => state.days.slice(-(state.range === 1 ? 14 : state.range));
+function calendarPeriod() {
+  return state.calendarMode === 'rolling' || !state.today ? null :
+    period(state.calendarMode,state.calendarAnchor || state.today,state.today);
+}
+const calendarKey = range => range ? range.start+'/'+range.end : '';
+function loadedCalendar() {
+  return state.calendarData?.key === calendarKey(calendarPeriod()) ? state.calendarData : null;
+}
+const periodDays = () => calendarPeriod() ? (loadedCalendar()?.days || []) : state.days.slice(-state.range);
+const trendDays = () => calendarPeriod() ? periodDays() : state.days.slice(-(state.range === 1 ? 14 : state.range));
+const trendBuckets = () => buckets(state.calendarMode,trendDays());
+const activeBucket = () => state.day && trendBuckets().find(bucket=>bucket.id === state.day);
+const periodLabel = () => calendarPeriod()?.label || (state.range === 1 ? '今日' : '近 '+state.range+' 天');
 function focusAnchor() {
   const a = document.activeElement;
   if (!a || a === document.body) return null;
   if (a.id) return {id:a.id};
-  for(const key of ['day','source','model','range']) if (a.dataset[key]) return {key,value:a.dataset[key]};
+  for(const key of ['day','source','model','range','chart']) if (a.dataset[key]) return {key,value:a.dataset[key]};
   return null;
 }
 function restoreFocus(a) {
   if (!a) return;
   let target = a.id ? byId(a.id) : Array.from(document.querySelectorAll('[data-'+a.key+']')).find(el => el.dataset[a.key] === a.value);
-  if (!target || target.hidden || target.closest('[hidden]')) {
+  if (!target || target.disabled || target.hidden || target.closest('[hidden]')) {
     if (a.key === 'model' || a.key === 'source' || a.id === 'more') target = byId('tab-'+state.tab);
     else if (a.key === 'day') target = byId('spark').querySelector('[tabindex="0"]');
     else if (a.id === 'quota-toggle') target = byId('refresh');
+    else if (a.id === 'period-prev' || a.id === 'period-next' || a.id === 'calendar-retry') target = byId('period-mode');
     else target = null;
   }
   if (target && target !== document.activeElement) target.focus({preventScroll:true});
@@ -270,43 +338,143 @@ function fillMetrics() {
 }
 function fillSourceOptions() {
   const sources = new Map();
-  for (const day of state.days) for (const r of day.rows) sources.set(r.source_id, r.source_name || r.source_id);
-  if (state.source && !sources.has(state.source)) state.source = '';
+  for (const day of [...state.days,...(loadedCalendar()?.days || [])]) {
+    for (const row of day.rows) sources.set(row.source_id,row.source_name || row.source_id);
+  }
+  if (state.source) {
+    state.sourceName = sources.get(state.source) || state.sourceName || state.source;
+    sources.set(state.source,state.sourceName);
+  }
   const select = byId('source-filter');
   const options = [new Option('全部来源','')];
   for (const [id,name] of [...sources].sort((a,b)=>a[1].localeCompare(b[1]))) options.push(new Option(name,id));
   select.replaceChildren(...options); select.value = state.source;
 }
-function chartHint(day) {
-  if (!day) {
-    const selected = chartDays().find(d=>d.date === state.day) || chartDays().at(-1);
-    if (!selected) return;
-    day=selected;
+function updatePeriodControls() {
+  const range = calendarPeriod(), key = calendarKey(range);
+  byId('rolling-ranges').hidden = !!range;
+  byId('calendar-nav').hidden = !range;
+  if (range) {
+    const unit = {week:'周',month:'月',year:'年'}[state.calendarMode];
+    byId('calendar-label').textContent = range.label;
+    const previous = byId('period-prev'), next = byId('period-next');
+    previous.setAttribute('aria-label','上一'+unit);
+    next.setAttribute('aria-label','下一'+unit);
+    previous.disabled = !state.historyStart || range.start <= state.historyStart;
+    next.disabled = shift(state.calendarMode,range.start,1) > state.today;
   }
-  byId('chart-info').textContent = day.date + ' · ' + (hasSelectedRecords(day) ? showNumber(amount(selectedRows(day)))+' Token' : '暂无记录');
+  const failed = !!key && state.calendarFailure === key, available = !!loadedCalendar();
+  const message = failed ? (available ? '周期刷新失败，显示上次取得的数据。' : '暂时无法读取此周期的用量。') :
+    (range && !available ? '读取此周期的用量…' : '');
+  byId('calendar-message').hidden = !message;
+  status('calendar-status',message);
+  byId('calendar-retry').hidden = !failed;
+  for(const button of document.querySelectorAll('[data-range]')) {
+    button.setAttribute('aria-pressed',String(+button.dataset.range === state.range));
+  }
+  for(const button of document.querySelectorAll('[data-chart]')) {
+    button.setAttribute('aria-pressed',String(button.dataset.chart === state.chartType));
+  }
 }
-function fillChart() {
-  const days = chartDays();
-  byId('chart-period').textContent = state.range === 1 ? '近 14 天' : '近 '+state.range+' 天';
-  const totals = days.map(d=>amount(selectedRows(d)));
-  const maximum = Math.max(1,...totals), fragment = document.createDocumentFragment();
-  const focusDate = days.some(d=>d.date === state.chartFocus) ? state.chartFocus : (state.day || days.at(-1).date);
-  days.forEach((day,i) => {
-    const recorded = hasSelectedRecords(day);
+function chartHint(bucket = activeBucket() || trendBuckets().at(-1)) {
+  byId('chart-info').textContent = bucket ? bucket.label + ' · ' +
+    (hasSelectedRecords(bucket) ? showNumber(amount(selectedRows(bucket)))+' Token' : '暂无记录') : '';
+}
+let chartValues = [];
+function drawLine() {
+  if (state.chartType !== 'line' || !chartValues.length) return;
+  const canvas = byId('chart-line'), width = canvas.clientWidth, height = canvas.clientHeight;
+  if (!width || !height) return;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width*ratio);
+  canvas.height = Math.round(height*ratio);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.scale(ratio,ratio);
+  const points = linePoints(chartValues,width,height,{x:width/(2*chartValues.length),y:8});
+  const accent = getComputedStyle(canvas).getPropertyValue('--clay').trim() || '#984a34';
+  ctx.strokeStyle = accent; ctx.fillStyle = accent; ctx.lineWidth = 2;
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.beginPath();
+  let previous = false;
+  for(const point of points) {
+    if (point) {
+      if (previous) ctx.lineTo(point.x,point.y);
+      else ctx.moveTo(point.x,point.y);
+    }
+    previous = !!point;
+  }
+  ctx.stroke();
+  for(const point of points) if (point) {
+    ctx.beginPath(); ctx.arc(point.x,point.y,chartValues.length > 18 ? 1.8 : 2.6,0,Math.PI*2); ctx.fill();
+  }
+}
+function fillTrend() {
+  const columns = trendBuckets(), line = state.chartType === 'line';
+  const monthBins = state.calendarMode === 'year';
+  const canvas = byId('chart-line'); canvas.hidden = !line;
+  byId('spark').setAttribute('aria-label',monthBins ? '每月 Token，可选择月份' : '每日 Token，可选择日期');
+  chartValues = columns.map(bucket=>hasSelectedRecords(bucket) ? amount(selectedRows(bucket)) : null);
+  const maximum = Math.max(1,...chartValues), fragment = document.createDocumentFragment();
+  const focusDate = columns.some(bucket=>bucket.id === state.chartFocus) ? state.chartFocus :
+    (activeBucket()?.id || columns.at(-1)?.id);
+  columns.forEach((bucket,i) => {
+    const value = chartValues[i], recorded = value !== null;
     const button = element('button',recorded ? '' : 'missing');
-    button.dataset.day = day.date;
-    button.classList.toggle('today', day.date === state.today);
-    button.tabIndex = day.date === focusDate ? 0 : -1;
-    button.setAttribute('aria-pressed',String(day.date === state.day));
-    button.title = day.date + ' · ' + (recorded ? showNumber(totals[i])+' Token' : '暂无记录');
-    button.setAttribute('aria-label',button.title+'，查看当日明细');
-    const bar = element('i');
-    bar.style.height = 'max(2px,'+(totals[i]/maximum*100)+'%)'; button.append(bar); fragment.append(button);
+    button.dataset.day = bucket.id;
+    button.classList.toggle('today', bucket.end === state.today);
+    button.tabIndex = bucket.id === focusDate ? 0 : -1;
+    button.setAttribute('aria-pressed',String(bucket.id === state.day));
+    button.title = bucket.label + ' · ' + (recorded ? showNumber(value)+' Token' : '暂无记录');
+    button.setAttribute('aria-label',button.title+'，查看'+(monthBins?'当月':'当日')+'明细');
+    if (!line) {
+      const bar = element('i');
+      bar.style.height = 'max(2px,'+(value/maximum*100)+'%)';
+      button.append(bar);
+    }
+    fragment.append(button);
   });
   byId('spark').replaceChildren(fragment);
-  byId('axis-start').textContent = days[0].date.slice(5); byId('axis-end').textContent = '今日';
+  const axis = (bucket, end) => !bucket ? '' : monthBins ? Number(bucket.start.slice(5,7))+'月' :
+    end && bucket.end === state.today ? '今日' : bucket.start.slice(5);
+  byId('axis-start').textContent = axis(columns[0],false);
+  byId('axis-end').textContent = columns.length > 1 ? axis(columns.at(-1),true) : '';
   chartHint();
-  for(const b of document.querySelectorAll('[data-range]')) b.setAttribute('aria-pressed',String(+b.dataset.range === state.range));
+  drawLine();
+}
+function fillPie() {
+  const rows = scopedDays().flatMap(selectedRows), slices = pieSlices(rows,state.source ? 'model' : 'source');
+  const disc = byId('pie-disc'), legend = byId('pie-legend');
+  disc.style.background = pieGradient(slices);
+  legend.replaceChildren();
+  for (const {id,label,value,color,share,other} of slices) {
+    const li = element('li'), key = element(other ? 'div' : 'button','pie-key');
+    if (!other) key.dataset[state.source ? 'model' : 'source'] = id;
+    const swatch = element('span','pie-color');
+    swatch.style.backgroundColor = color;
+    swatch.setAttribute('aria-hidden','true');
+    key.append(swatch,element('span','pie-name',label),element('span','pie-number',compact(value)),
+      element('span','pie-share',percent(share,1)));
+    key.title = label+' · '+showNumber(value)+' Token · '+percent(share,1);
+    if (!other) key.setAttribute('aria-label',key.title+(state.source ? '，查看模型明细' : '，按此来源筛选'));
+    li.append(key); legend.append(li);
+  }
+  byId('pie-chart').hidden = !slices.length;
+  const shouldWait = calendarPeriod() && !loadedCalendar();
+  const chosen = activeBucket();
+  const label = (chosen ? chosen.label+' · ' : '')+(state.source ? '模型占比' : '来源占比');
+  byId('chart-info').textContent = slices.length ? label+' · '+showNumber(amount(rows))+' Token' :
+    shouldWait ? '' : rows.length ? '此范围用量为 0 Token，暂无占比。' : '此范围暂无用量记录。';
+}
+function fillChart() {
+  updatePeriodControls();
+  const pie = state.chartType === 'pie', range = calendarPeriod();
+  byId('chart-heading').textContent = pie ? '用量占比' : '用量趋势';
+  byId('chart-period').textContent = range ? (state.calendarMode === 'year' && !pie ? '每月汇总' : '') :
+    !pie && state.range === 1 ? '近 14 天' : periodLabel();
+  byId('trend-chart').hidden = pie || (!!range && !loadedCalendar());
+  if (pie) fillPie();
+  else {byId('pie-chart').hidden = true;fillTrend();}
 }
 function quotaRecords(quotas) {
   const entries = [];
@@ -423,16 +591,16 @@ function modelDetail(model,total) {
   return detail;
 }
 function scopedDays() {
-  if (!state.day) return periodDays();
-  return state.days.filter(d=>d.date === state.day);
+  const bucket = activeBucket();
+  return bucket ? trendDays().filter(day=>day.date >= bucket.start && day.date <= bucket.end) : periodDays();
 }
 function fillDetails() {
   const ds = scopedDays(), rows = ds.flatMap(selectedRows), total = amount(rows);
   const grouped = aggregate(rows), groups = grouped[state.tab];
   const name = byId('source-filter').selectedOptions[0]?.textContent || '全部来源';
-  const scope = state.day || (state.range === 1 ? '今日' : '近 '+state.range+' 天');
-  byId('detail-scope').textContent = scope+' · '+name+' · '+compact(total)+' Token';
-  byId('detail-scope').title = scope+' · '+name+' · '+showNumber(total)+' Token';
+  const scope = activeBucket()?.label || periodLabel();
+  byId('detail-scope').textContent = scope+' · '+name+(rows.length ? ' · '+compact(total)+' Token' : '');
+  byId('detail-scope').title = scope+' · '+name+(rows.length ? ' · '+showNumber(total)+' Token' : '');
   const codex = grouped.codex;
   const cacheSummary = codex.known === codex.rows
     ? '缓存读取 '+showNumber(codex.cached)+' Token · 其余 '+showNumber(codex.tokens-codex.cached)+' Token'
@@ -457,7 +625,12 @@ function fillDetails() {
     button.append(element('span','row-name',group.name),nums,chevron); fragment.append(button);
     if(isModel && group.name === state.expanded) fragment.append(modelDetail(group,total));
   }
-  if (!groups.length) fragment.append(element('p','empty',state.source ? '所选来源在此期间暂无记录。' : '此期间暂无用量记录。'));
+  if (!groups.length) {
+    const range = calendarPeriod(), failed = state.calendarFailure === calendarKey(range);
+    const message = range && !loadedCalendar() ? (failed ? '此周期用量暂不可用。' : '读取中…') :
+      state.source ? '所选来源在此期间暂无记录。' : '此期间暂无用量记录。';
+    fragment.append(element('p','empty',message));
+  }
   box.replaceChildren(fragment);
   const more = byId('more'); more.hidden = groups.length<=3;
   more.setAttribute('aria-expanded',String(state.allRows));
@@ -469,15 +642,47 @@ function drawAnalyticViews() {
 }
 function navigate(change) {
   if (!state.hasUsage) return;
-  preserveView(()=>{change(); fillChart(); fillDetails();});
+  preserveView(()=>{change(); fillSourceOptions(); fillChart(); fillDetails();});
 }
 function clearExpansion() { state.expanded='';state.allRows=false; }
+function clearPeriodSelection() { state.day='';state.chartFocus='';clearExpansion(); }
+function chooseSource(source) {
+  state.source=source;
+  state.sourceName=[...byId('source-filter').options].find(option=>option.value === source)?.textContent || '';
+  clearExpansion();
+}
 function chooseTab(tab) { navigate(()=>{state.tab=tab;clearExpansion();}); }
+function changePeriod(change) {
+  if (!state.hasUsage) return;
+  if (calendarRequest) calendarRequest.abort.abort();
+  calendarRequest = null;
+  navigate(()=>{change(); state.calendarFailure=''; clearPeriodSelection();});
+  refreshCalendar();
+}
+byId('period-mode').addEventListener('change',e=>{
+  const value = e.target.value;
+  if (!state.hasUsage) {e.target.value=state.calendarMode;return;}
+  changePeriod(()=>{state.calendarMode=value;state.calendarAnchor='';});
+});
+function stepPeriod(steps) {
+  const range = calendarPeriod();
+  if (!range) return;
+  const start = shift(state.calendarMode,range.start,steps);
+  const current = period(state.calendarMode,state.today,state.today).start;
+  changePeriod(()=>{state.calendarAnchor=start === current ? '' : start;});
+}
+byId('period-prev').addEventListener('click',()=>stepPeriod(-1));
+byId('period-next').addEventListener('click',()=>stepPeriod(1));
+byId('calendar-retry').addEventListener('click',refreshCalendar);
 for(const button of document.querySelectorAll('[data-range]')) {
   button.addEventListener('click',()=>navigate(()=>{
-    state.range=Number(button.dataset.range); state.day='';state.chartFocus='';clearExpansion();
+    state.range=Number(button.dataset.range); clearPeriodSelection();
   }));
 }
+for(const button of document.querySelectorAll('[data-chart]')) {
+  button.addEventListener('click',()=>navigate(()=>{state.chartType=button.dataset.chart;}));
+}
+if ('ResizeObserver' in window) new ResizeObserver(drawLine).observe(byId('chart-plane'));
 for(const tab of ['sources','models']) {
   const btn=byId('tab-'+tab);
   btn.addEventListener('click',()=>chooseTab(tab));
@@ -488,16 +693,18 @@ for(const tab of ['sources','models']) {
     chooseTab(target);byId('tab-'+target).focus();
   });
 }
-byId('source-filter').addEventListener('change',e=>navigate(()=>{state.source=e.target.value;clearExpansion();}));
-byId('source-back').addEventListener('click',()=>{navigate(()=>{
-  state.source='';byId('source-filter').value='';clearExpansion();
-});byId('source-filter').focus({preventScroll:true});});
+byId('source-filter').addEventListener('change',e=>navigate(()=>chooseSource(e.target.value)));
+byId('source-back').addEventListener('click',()=>{
+  navigate(()=>chooseSource('')); byId('source-filter').focus({preventScroll:true});
+});
 byId('day-back').addEventListener('click',()=>{navigate(()=>{state.day='';clearExpansion();});
-  document.querySelector('[data-range="'+state.range+'"]').focus({preventScroll:true});});
+  const target = calendarPeriod() ? byId('period-mode') : document.querySelector('[data-range="'+state.range+'"]');
+  target.focus({preventScroll:true});
+});
 const chart=byId('spark');
 function onChartPoint(e) {
   const b=e.target.closest('[data-day]'); if(!b) return;
-  const d=state.days.find(d=>d.date===b.dataset.day); if(d)chartHint(d);
+  const bucket=trendBuckets().find(item=>item.id === b.dataset.day); if(bucket)chartHint(bucket);
 }
 chart.addEventListener('pointerover',onChartPoint);
 chart.addEventListener('pointerleave',()=>chartHint());
@@ -523,13 +730,20 @@ byId('details-list').addEventListener('click',e=>{
   const b=e.target.closest('.row'); if(!b)return;
   navigate(()=>{
     if(b.hasAttribute('data-model')) state.expanded = state.expanded===b.dataset.model?'':b.dataset.model;
-    else { state.source=b.dataset.source;byId('source-filter').value=state.source;state.tab='models';clearExpansion(); }
+    else { chooseSource(b.dataset.source);state.tab='models'; }
+  });
+});
+byId('pie-legend').addEventListener('click',e=>{
+  const key=e.target.closest('button.pie-key'); if(!key)return;
+  navigate(()=>{
+    state.tab='models';
+    if (key.dataset.source) chooseSource(key.dataset.source);
+    else {state.expanded=key.dataset.model;state.allRows=true;}
   });
 });
 byId('more').addEventListener('click',()=>navigate(()=>{state.allRows=!state.allRows;}));
 byId('quota-toggle').addEventListener('click',()=>preserveView(()=>{state.quotaOpen=!state.quotaOpen;fillQuota();}));
-async function readJSON(url,onUnavailable) {
-  const abort = new AbortController();
+async function readJSON(url,onUnavailable,abort=new AbortController()) {
   const timeout=setTimeout(()=>abort.abort(),18000);
   try {
     const response=await fetch(url,{cache:'no-store',signal:abort.signal});
@@ -540,6 +754,28 @@ async function readJSON(url,onUnavailable) {
     return await response.json();
   } finally {clearTimeout(timeout);}
 }
+async function refreshCalendar() {
+  const range = calendarPeriod(), key = calendarKey(range);
+  if (!range || calendarRequest?.key === key) return;
+  if (calendarRequest) calendarRequest.abort.abort();
+  const request = {key,abort:new AbortController()};
+  calendarRequest = request;
+  preserveView(()=>{state.calendarFailure='';fillChart();fillDetails();});
+  const params = new URLSearchParams({start:range.start,end:range.end});
+  try {
+    const data = await readJSON('/analytics.json?'+params,null,request.abort);
+    if (calendarRequest !== request || calendarKey(calendarPeriod()) !== key) return;
+    const next = normalize(data,range);
+    preserveView(()=>{
+      state.calendarData={key,days:next.days};
+      if (state.day && !activeBucket()) clearPeriodSelection();
+      drawAnalyticViews();
+    });
+  } catch {
+    if (calendarRequest !== request || calendarKey(calendarPeriod()) !== key) return;
+    preserveView(()=>{state.calendarFailure=key;fillChart();fillDetails();});
+  } finally {if(calendarRequest === request) calendarRequest=null;}
+}
 async function refreshUsage() {
   try {
     const data=await readJSON('/analytics.json',error=>{
@@ -549,9 +785,10 @@ async function refreshUsage() {
     setWindowControls(data.window_controls !== false);
     preserveView(()=>{
       Object.assign(state,next,{hasUsage:true});
-      if(state.day && !state.days.some(d=>d.date===state.day))state.day='';
+      if(state.day && !calendarPeriod() && !activeBucket())clearPeriodSelection();
       status('status-usage','');drawAnalyticViews();
     });
+    await refreshCalendar();
   } catch {
     const lastRead = state.updated ? '（上次读取于 '+state.today+' '+state.updated+'）' : '';
     status('status-usage',state.hasUsage ? '用量读取失败，保留上次数据'+lastRead+'。' : '暂时无法读取用量，可点击刷新重试。');

@@ -27,6 +27,23 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(later["days"][-1], {"date": "2027-01-01", "rows": [], "has_records": False})
         self.assertEqual(later["updated"], "00:00:00")
 
+    def test_history_start_uses_a_recorded_day_outside_the_default_window(self):
+        now = datetime(2026, 12, 1, 12)
+        records = {
+            "2023-01-01": {"codex": {}},
+            "2023-02-31": {"codex": {"demo": {"tokens": 42}}},
+            "2023-03-01": {"codex": {"demo": {"tokens": -1}}},
+            "2023-12-31": {"codex": {"demo": {"tokens": 0}}},
+            "2027-01-01": {"codex": {"demo": {"tokens": 42}}},
+        }
+        result = dashboard.build_analytics_payload({"days": records}, now)
+        self.assertEqual(result["history_start"], "2023-12-31")
+        self.assertEqual(len(result["days"]), 30)
+        self.assertFalse(any(day["has_records"] for day in result["days"]))
+        for no_past_records in ({}, {"2027-01-01": records["2027-01-01"]}):
+            result = dashboard.build_analytics_payload({"days": no_past_records}, now)
+            self.assertIsNone(result["history_start"])
+
     def test_alias_merge_and_missing_measurements(self):
         rows = dashboard.analytics_day_rows({
             "workbuddy": {"DeepSeek Flash": {"tokens": 8, "input": 0, "output": 8}},
@@ -146,6 +163,60 @@ class DashboardHttpTests(unittest.TestCase):
         self.assertEqual(payload["codex_check"], status)
         self.assertEqual((row["tokens"], row["cached_input"]), (45, 30))
 
+    def test_analytics_serves_an_inclusive_leap_year_and_distinguishes_gaps(self):
+        today = datetime(2026, 12, 1, 12)
+        self.server.history = {"days": {
+            "2023-12-31": {"codex": {"demo": {"tokens": 1}}},
+            "2024-02-29": {"codex": {"demo": {"tokens": 0}}},
+            "2024-12-31": {"codex": {"demo": {"tokens": 45, "input": 42}}},
+        }}
+
+        class FixtureChecker:
+            def snapshot(self, day):
+                return {"state": "current", "checked_at": None, "delta": 0}, {("2024-12-31", "demo"): (45, 30)}
+
+        self.server.codex_checker = FixtureChecker()
+        with patch.object(dashboard, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = today
+            with self.get("/analytics.json?start=2024-01-01&end=2024-12-31") as response:
+                payload = json.load(response)
+        self.assertEqual(payload["today"], "2026-12-01")
+        self.assertEqual(payload["history_start"], "2023-12-31")
+        self.assertEqual(len(payload["days"]), 366)
+        self.assertEqual(payload["days"][0], {"date": "2024-01-01", "rows": [], "has_records": False})
+        leap_day = payload["days"][59]
+        self.assertEqual(leap_day["date"], "2024-02-29")
+        self.assertTrue(leap_day["has_records"])
+        self.assertEqual(leap_day["rows"][0]["tokens"], 0)
+        self.assertEqual(payload["days"][-1]["date"], "2024-12-31")
+        self.assertEqual(payload["days"][-1]["rows"][0]["cached_input"], 30)
+
+    def test_analytics_rejects_invalid_calendar_queries_and_accepts_a_single_day(self):
+        invalid_queries = (
+            "start=2024-01-01",
+            "start=&end=2024-01-01",
+            "start=20240101&end=2024-01-01",
+            "start=2024-2-01&end=2024-02-01",
+            "start=2025-02-29&end=2025-03-01",
+            "start=2024-01-01&start=2024-01-02&end=2024-12-31",
+            "start=2024-01-01&end=2024-01-01&end=2024-01-02",
+            "start=2024-01-02&end=2024-01-01",
+            "start=2024-01-01&end=2025-01-01",
+            "start=2026-12-01&end=2026-12-02",
+            "start=2024-01-01&unknown=2024-01-01",
+        )
+        with patch.object(dashboard, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 1, 12)
+            for query in invalid_queries:
+                with self.subTest(query=query), self.assertRaises(HTTPError) as error:
+                    self.get(f"/analytics.json?{query}")
+                with error.exception as response:
+                    self.assertEqual(response.code, 400)
+                    self.assertFalse(json.load(response)["window_controls"])
+            with self.get("/analytics.json?start=2026-12-01&end=2026-12-01") as response:
+                payload = json.load(response)
+                self.assertEqual([day["date"] for day in payload["days"]], ["2026-12-01"])
+
     def test_demo_handler_blocks_every_native_action_and_serves_assets(self):
         with patch.object(dashboard, "win_move") as move, patch.object(dashboard, "win_pin") as pin, \
              patch.object(dashboard, "win_close") as close:
@@ -161,3 +232,10 @@ class DashboardHttpTests(unittest.TestCase):
             self.assertIn(b"/analytics.json", response.read())
         with self.get("/logo.png") as response:
             self.assertEqual(response.headers.get_content_type(), "image/png")
+
+    def test_chart_script_is_served_only_at_its_exact_asset_route(self):
+        with self.get("/usage_charts.js?asset=1") as response:
+            self.assertEqual(response.headers.get_content_type(), "application/javascript")
+            self.assertEqual(response.read(), Path(dashboard.USAGE_CHARTS_PATH).read_bytes())
+        with self.get("/usage_charts.js/not-an-asset") as response:
+            self.assertEqual(response.headers.get_content_type(), "text/html")

@@ -20,6 +20,7 @@ FILES = (
     "overlay/logo.png",
     "overlay/start-monitor.vbs",
     "overlay/start-silent.vbs",
+    "overlay/usage_charts.js",
     "overlay/widget_host.py",
     "tools/demo.py",
     "upstream/LICENSE",
