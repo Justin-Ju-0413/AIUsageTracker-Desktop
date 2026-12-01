@@ -28,8 +28,9 @@ button {background:transparent;border:0}
 .grab,.actions,.line,.section-head,.detail-head,.tabbar,.dates,.scope-controls,.summary-line {
   display:flex;align-items:center;gap:8px
 }
-.grab {flex:none;padding:7px 14px;border-bottom:1px solid var(--rule);background:#fffbf4;cursor:grab;user-select:none}
-.grab:active {cursor:grabbing}
+.grab {flex:none;padding:7px 14px;border-bottom:1px solid var(--rule);background:#fffbf4}
+.grab.window-controls {cursor:grab;user-select:none}
+.grab.window-controls:active {cursor:grabbing}
 h1,h2,p {margin:0}
 h1 {display:flex;align-items:center;gap:6px;font:600 17px/1.2 var(--serif);white-space:nowrap}
 .brand-mark {width:22px;height:22px;flex:none}
@@ -51,6 +52,8 @@ main {flex:1;min-height:0;overflow:auto;padding:0 17px 13px;scrollbar-gutter:sta
 .secondary .metric {font:500 clamp(22px,5.9vw,30px)/1.14 var(--serif)}
 .metric {margin:2px 0;color:var(--ink);overflow-wrap:anywhere}
 .minor,.section-aside,.axis,.quota-meta {font-size:10.5px;color:var(--soft)}
+.usage-meta {padding:6px 0 0;display:flex;justify-content:space-between;gap:2px 10px;flex-wrap:wrap}
+.usage-meta .attention {color:var(--amber);font-weight:650}
 section.block {padding:11px 0;border-bottom:1px solid var(--rule)}
 .section-head,.detail-head,.line {justify-content:space-between}
 .section-head {margin-bottom:7px}
@@ -86,6 +89,7 @@ h2 {font:650 16px/1.35 var(--serif);white-space:nowrap}
 .tabbar button {font-size:12px;padding:3px 7px;color:var(--soft);border-bottom:2px solid transparent}
 .tabbar [aria-selected=true] {color:var(--clay);border-bottom-color:var(--clay);font-weight:650}
 #detail-scope {margin:4px 0}
+#cache-scope {margin:0 0 4px}
 .row {display:grid;grid-template-columns:minmax(0,1fr) auto 10px;align-items:center;gap:7px;width:100%;padding:7px 0;text-align:left;border-bottom:1px solid #e7dfd2}
 .row:hover {background:var(--wash)}
 .row-name {min-width:0;overflow-wrap:anywhere;font-size:12px}
@@ -105,10 +109,10 @@ h2 {font:650 16px/1.35 var(--serif);white-space:nowrap}
 <body>
 <header class="grab" id="grab">
   <h1><img class="brand-mark" src="/logo.png" width="22" height="22" alt="" onerror="this.hidden = true">AI 用量</h1>
-  <div class="actions"><span id="stamp" title="用量更新时间">更新中</span>
+  <div class="actions"><span id="stamp" title="面板正在读取用量">读取中</span>
     <button class="control" id="refresh" title="立即刷新" aria-label="立即刷新">↻</button>
-    <button class="control" id="btn-pin" title="切换置顶" aria-pressed="false">置顶</button>
-    <button class="control" id="btn-close" title="关闭挂件" aria-label="关闭挂件">×</button>
+    <button class="control" id="btn-pin" title="切换置顶" aria-pressed="false" hidden>置顶</button>
+    <button class="control" id="btn-close" title="关闭挂件" aria-label="关闭挂件" hidden>×</button>
   </div>
 </header>
 <main id="content">
@@ -116,6 +120,11 @@ h2 {font:650 16px/1.35 var(--serif);white-space:nowrap}
     <div class="primary"><p class="metric-label">今日 Token</p><p class="metric" id="kpi-today">—</p><p class="minor" id="today-date"></p></div>
     <div class="secondary"><p class="metric-label">近 15 天累计</p><p class="metric" id="kpi-all">—</p><p class="minor" id="kpi-period"></p></div>
   </section>
+  <div class="usage-meta" aria-label="用量采集与口径">
+    <p id="history-stamp" class="minor" title="历史采集时间">采集时间未知</p>
+    <p class="minor" title="总量按各来源记录汇总">Codex 总量含缓存读取</p>
+    <p id="codex-check" class="minor" role="status">Codex 暂不可核验</p>
+  </div>
   <p id="status-usage" class="notice" role="status" hidden></p>
   <section class="block" aria-label="订阅额度">
     <div class="section-head"><h2>订阅额度</h2><span class="section-aside" id="quota-aside"></span></div>
@@ -138,6 +147,7 @@ h2 {font:650 16px/1.35 var(--serif);white-space:nowrap}
       <button id="tab-models" role="tab" aria-controls="details-list" aria-selected="false" tabindex="-1">模型</button>
     </div></div>
     <div class="summary-line"><p id="detail-scope" class="minor"></p><button class="back" id="day-back" hidden>返回区间</button><button class="back" id="source-back" hidden>清除来源</button></div>
+    <p id="cache-scope" class="minor" hidden></p>
     <div id="details-list" role="tabpanel" aria-labelledby="tab-sources"><p class="empty">读取中…</p></div>
     <button class="more" id="more" aria-controls="details-list" aria-expanded="false" hidden></button>
   </section>
@@ -147,7 +157,14 @@ h2 {font:650 16px/1.35 var(--serif);white-space:nowrap}
 'use strict';
 const byId = id => document.getElementById(id);
 const integer = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 0});
+const observationTime = new Intl.DateTimeFormat('zh-CN', {
+  month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'
+});
 const showNumber = value => integer.format(value);
+function timeLabel(value) {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value))
+    ? observationTime.format(new Date(value)) : '';
+}
 function compact(value) {
   for (const [limit, suffix] of [[1e9,'B'],[1e6,'M'],[1e3,'K']]) {
     if (value >= limit) return +(value / limit).toFixed(value >= limit * 100 ? 1 : 2) + suffix;
@@ -170,7 +187,9 @@ function status(id,message) {
   node.hidden = !message;
   if (node.textContent !== message) node.textContent = message;
 }
-const state = {days:[], today:'', updated:'', hasUsage:false, quota:null, quotaOpen:false,
+const demoMode = new URLSearchParams(window.location.search).get('demo') === '1';
+const state = {days:[], today:'', updated:'', historyUpdatedAt:null, codexCheck:null, hasUsage:false,
+  windowControls:null, quota:null, quotaOpen:false,
   range:1, source:'', day:'', tab:'sources', allRows:false, expanded:'', chartFocus:''};
 let loading = false;
 const amount = rows => rows.reduce((sum, row) => sum + row.tokens, 0);
@@ -192,7 +211,10 @@ function normalize(data) {
     const date = new Date(last - (29-i)*86400000).toISOString().slice(0,10);
     return indexed.get(date) || {date,has_records:false,rows:[]};
   });
-  return {today:data.today,updated:String(data.updated || ''),days};
+  return {
+    today:data.today, updated:String(data.updated || ''), days,
+    historyUpdatedAt:data.history_updated_at ?? null, codexCheck:data.codex_check ?? null
+  };
 }
 const selectedRows = day => state.source ? day.rows.filter(r => r.source_id === state.source) : day.rows;
 const hasSelectedRecords = day => state.source ? selectedRows(day).length > 0 : day.has_records;
@@ -228,8 +250,23 @@ function fillMetrics() {
   }
   byId('today-date').textContent = today.date + (today.has_records ? '' : ' · 暂无记录');
   byId('kpi-period').textContent = recent[0].date.slice(5) + ' — ' + today.date.slice(5);
-  byId('stamp').textContent = state.updated ? '更新于 '+state.updated.slice(0,5) : '已更新';
-  byId('stamp').title = state.today + ' ' + state.updated + ' · 用量更新';
+  byId('stamp').textContent = state.updated ? '读取于 '+state.updated.slice(0,5) : '读取时间未知';
+  byId('stamp').title = state.updated ? '面板读取于 '+state.today+' '+state.updated : '读取时间未知';
+  const collected = timeLabel(state.historyUpdatedAt);
+  byId('history-stamp').textContent = collected ? '历史采集于 '+collected : '采集时间未知';
+  byId('history-stamp').title = collected ? '历史采集时间 '+state.historyUpdatedAt : '历史采集时间未知';
+
+  const check = state.codexCheck;
+  const checked = timeLabel(check?.checked_at);
+  const discrepancy = Number.isSafeInteger(check?.delta) && check.delta > 0 ? check.delta : null;
+  const results = {
+    current:'Codex 已核对', pending:'Codex 待再次核对', different:'Codex 用量与离线汇总不一致',
+    lagging:'Codex 数据落后'+(discrepancy === null ? '' : ' · 少 '+showNumber(discrepancy)+' Token')
+  };
+  const result = Object.hasOwn(results,check?.state) ? results[check.state] : 'Codex 暂不可核验';
+  const checkNode = byId('codex-check');
+  status('codex-check', result+(checked ? ' · 核对 '+checked : ''));
+  checkNode.classList.toggle('attention',check?.state === 'lagging' || check?.state === 'different');
 }
 function fillSourceOptions() {
   const sources = new Map();
@@ -317,6 +354,10 @@ function fillQuota() {
     }
     const meta = element('div','quota-meta');
     if(q.account || q.state) meta.append(element('span','',q.account || q.state));
+    const fetched = timeLabel(q.fetched);
+    const observation = element('span','',fetched ? '额度采集于 '+fetched : '额度采集时间未知');
+    if (fetched) observation.title = 'Monitor 采集时间 '+q.fetched;
+    meta.append(observation);
     const reset = resetLabel(item?.reset);
     if(reset) { const text=element('span','',reset); text.title=new Date(item.reset).toLocaleString(); meta.append(text); }
     row.append(meta);
@@ -331,15 +372,25 @@ function fillQuota() {
   toggle.textContent = state.quotaOpen ? '收起额度' : '查看全部 '+entries.length+' 项额度';
 }
 
+const emptyCacheUsage = () => ({rows:0, known:0, tokens:0, cached:0});
+function addCacheUsage(usage,row) {
+  usage.rows++;
+  usage.tokens += row.tokens;
+  if (Number.isSafeInteger(row.cached_input) && row.cached_input >= 0 && row.cached_input <= row.tokens) {
+    usage.known++;
+    usage.cached += row.cached_input;
+  }
+}
 function aggregate(rows) {
-  const models = new Map(), sources = new Map();
+  const models = new Map(), sources = new Map(), codex = emptyCacheUsage();
   for (const r of rows) {
     const sid = r.source_id, name = r.source_name || sid;
     const s = sources.get(sid) || {id:sid,name,tokens:0};
     s.tokens += r.tokens; sources.set(sid,s);
     const model = models.get(r.model) || {name:r.model,tokens:0,sources:new Map(),input:0,output:0,
-      inputKnown:0,outputKnown:0,count:0,hasCodex:false};
-    model.count++; model.tokens += r.tokens; model.hasCodex ||= /codex/i.test(sid);
+      inputKnown:0,outputKnown:0,count:0,codex:emptyCacheUsage()};
+    model.count++; model.tokens += r.tokens;
+    if (sid === 'codex') { addCacheUsage(codex,r); addCacheUsage(model.codex,r); }
     for (const field of ['input','output']) if (Number.isFinite(r[field])) {
       model[field] += r[field]; model[field+'Known']++;
     }
@@ -347,7 +398,7 @@ function aggregate(rows) {
     part.tokens += r.tokens; model.sources.set(sid,part); models.set(r.model,model);
   }
   const rank = (a,b)=>b.tokens-a.tokens || a.name.localeCompare(b.name);
-  return {sources:[...sources.values()].sort(rank),models:[...models.values()].sort(rank)};
+  return {sources:[...sources.values()].sort(rank),models:[...models.values()].sort(rank),codex};
 }
 function detailLine(parent,label,value) {
   const line = element('div','line');
@@ -361,7 +412,11 @@ function modelDetail(model,total) {
     const known=model[field+'Known'];
     if (known) detailLine(detail,label+(known<model.count?'（已知部分）':''),showNumber(model[field])+' Token');
   }
-  if (model.hasCodex && model.inputKnown) detail.append(element('p','minor','Codex 输入含缓存读取。'));
+  const {rows,known,cached,tokens} = model.codex;
+  if (rows) {
+    detailLine(detail,'Codex 缓存读取',known === rows ? showNumber(cached)+' Token' : '无数据');
+    if (known === rows) detailLine(detail,'Codex 其余用量',showNumber(tokens-cached)+' Token');
+  }
   for(const s of [...model.sources.values()].sort((a,b)=>b.tokens-a.tokens)) {
     detailLine(detail,s.name,showNumber(s.tokens)+' · '+percent(s.tokens,model.tokens));
   }
@@ -373,11 +428,16 @@ function scopedDays() {
 }
 function fillDetails() {
   const ds = scopedDays(), rows = ds.flatMap(selectedRows), total = amount(rows);
-  const groups = aggregate(rows)[state.tab];
+  const grouped = aggregate(rows), groups = grouped[state.tab];
   const name = byId('source-filter').selectedOptions[0]?.textContent || '全部来源';
   const scope = state.day || (state.range === 1 ? '今日' : '近 '+state.range+' 天');
   byId('detail-scope').textContent = scope+' · '+name+' · '+compact(total)+' Token';
   byId('detail-scope').title = scope+' · '+name+' · '+showNumber(total)+' Token';
+  const codex = grouped.codex;
+  const cacheSummary = codex.known === codex.rows
+    ? '缓存读取 '+showNumber(codex.cached)+' Token · 其余 '+showNumber(codex.tokens-codex.cached)+' Token'
+    : '缓存读取无数据';
+  status('cache-scope',state.source === 'codex' && codex.rows ? cacheSummary : '');
   byId('day-back').hidden = !state.day; byId('source-back').hidden = !state.source;
   const box = byId('details-list');
   box.setAttribute('aria-labelledby','tab-'+state.tab);
@@ -468,27 +528,36 @@ byId('details-list').addEventListener('click',e=>{
 });
 byId('more').addEventListener('click',()=>navigate(()=>{state.allRows=!state.allRows;}));
 byId('quota-toggle').addEventListener('click',()=>preserveView(()=>{state.quotaOpen=!state.quotaOpen;fillQuota();}));
-async function readJSON(url) {
+async function readJSON(url,onUnavailable) {
   const abort = new AbortController();
   const timeout=setTimeout(()=>abort.abort(),18000);
   try {
     const response=await fetch(url,{cache:'no-store',signal:abort.signal});
-    if(!response.ok) throw Error(String(response.status));
+    if (!response.ok) {
+      if (response.status === 503 && onUnavailable) onUnavailable(await response.json());
+      throw Error(String(response.status));
+    }
     return await response.json();
   } finally {clearTimeout(timeout);}
 }
 async function refreshUsage() {
   try {
-    const next=normalize(await readJSON('/analytics.json'));
+    const data=await readJSON('/analytics.json',error=>{
+      if (typeof error?.window_controls === 'boolean') setWindowControls(error.window_controls);
+    });
+    const next=normalize(data);
+    setWindowControls(data.window_controls !== false);
     preserveView(()=>{
       Object.assign(state,next,{hasUsage:true});
       if(state.day && !state.days.some(d=>d.date===state.day))state.day='';
       status('status-usage','');drawAnalyticViews();
     });
   } catch {
-    status('status-usage',state.hasUsage ? '用量刷新失败，显示上次成功的数据。' : '暂时无法读取用量，可点击刷新重试。');
+    const lastRead = state.updated ? '（上次读取于 '+state.today+' '+state.updated+'）' : '';
+    status('status-usage',state.hasUsage ? '用量读取失败，保留上次数据'+lastRead+'。' : '暂时无法读取用量，可点击刷新重试。');
     if(!state.hasUsage) {
-      byId('stamp').textContent='未更新';
+      byId('stamp').textContent='尚未读取';
+      byId('stamp').title='尚未读取用量';
       byId('details-list').replaceChildren(element('p','empty','用量数据尚未加载。'));
     }
   }
@@ -501,7 +570,7 @@ async function refreshQuota() {
   }catch{
     preserveView(()=>{
       fillQuota();
-      status('status-quota',state.quota ? '额度刷新失败，显示上次成功的数据。' : '暂时无法读取订阅额度。');
+      status('status-quota',state.quota ? '额度读取失败，显示上次成功取得的额度。' : '暂时无法读取订阅额度。');
     });
   }
 }
@@ -512,19 +581,38 @@ async function refreshAll() {
   finally {loading=false;byId('refresh').setAttribute('aria-busy','false');}
 }
 byId('refresh').addEventListener('click',refreshAll);
-refreshAll();setInterval(refreshAll,60000);
 
 /* ---- frameless widget: drag to move, buttons for pin/close ---- */
+function setWindowControls(enabled) {
+  enabled = enabled && !demoMode;
+  if (state.windowControls === enabled) return;
+  state.windowControls = enabled;
+  byId('btn-pin').hidden = !enabled;
+  byId('btn-close').hidden = !enabled;
+  byId('grab').classList.toggle('window-controls',enabled);
+  if (enabled) refreshPin(false);
+}
+async function refreshPin(toggle) {
+  if (!state.windowControls) return;
+  const r = await fetch(toggle ? '/pin?toggle=1' : '/pin',{cache:'no-store'})
+    .then(response => response.ok ? response.json() : null).catch(() => null);
+  if (r && state.windowControls) {
+    const button = byId('btn-pin');
+    button.classList.toggle('on', !!r.topmost);
+    button.setAttribute('aria-pressed',String(!!r.topmost));
+  }
+}
 (function(){
-  const grab = document.getElementById('grab');
+  if (demoMode) return;
+  const grab = byId('grab');
   let dragging = false, lx = 0, ly = 0, pendX = 0, pendY = 0;
 
   grab.addEventListener('mousedown', e => {
-    if (e.button !== 0 || e.target.closest('button')) return;
+    if (!state.windowControls || e.button !== 0 || e.target.closest('button')) return;
     dragging = true; lx = e.screenX; ly = e.screenY; e.preventDefault();
   });
   window.addEventListener('mousemove', e => {
-    if (!dragging) return;
+    if (!state.windowControls || !dragging) return;
     pendX += e.screenX - lx; pendY += e.screenY - ly;
     lx = e.screenX; ly = e.screenY;
   });
@@ -536,32 +624,17 @@ refreshAll();setInterval(refreshAll,60000);
   // and then every call throws - which is exactly how the close button went
   // dead. Plain fetch has no such failure mode.
   const flush = () => {
-    if (dragging && (pendX || pendY)) {
+    if (state.windowControls && dragging && (pendX || pendY)) {
       fetch('/move?dx=' + pendX + '&dy=' + pendY).catch(() => {});
       pendX = pendY = 0;
     }
   };
   setInterval(flush, 40);
 
-  const pinBtn = document.getElementById('btn-pin');
-  pinBtn.addEventListener('click', async () => {
-    const r = await fetch('/pin?toggle=1').then(x => x.json()).catch(() => null);
-    if (r) {
-      pinBtn.classList.toggle('on', !!r.topmost);
-      pinBtn.setAttribute('aria-pressed', String(!!r.topmost));
-    }
-  });
-  // reflect the initial state
-  (async () => {
-    const r = await fetch('/pin').then(x => x.json()).catch(() => null);
-    if (r) {
-      pinBtn.classList.toggle('on', !!r.topmost);
-      pinBtn.setAttribute('aria-pressed', String(!!r.topmost));
-    }
-  })();
-
-  const closeBtn = document.getElementById('btn-close');
+  byId('btn-pin').addEventListener('click', () => refreshPin(true));
+  const closeBtn = byId('btn-close');
   closeBtn.addEventListener('click', () => {
+    if (!state.windowControls) return;
     closeBtn.disabled = true;
     fetch('/close', {cache: 'no-store'}).catch(() => {}).then(() => {
       // if the host is wedged the window stays; the dashboard arms a backup
@@ -569,5 +642,6 @@ refreshAll();setInterval(refreshAll,60000);
     });
   });
 })();
+refreshAll();setInterval(refreshAll,60000);
 </script>
 </body></html>

@@ -1,0 +1,77 @@
+name: Windows CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: Python ${{ matrix.python-version }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.13']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Run regression tests
+        run: python -m unittest discover -s tests -v
+      - name: Check dashboard script syntax
+        run: |
+          $page = Get-Content -Raw -Encoding utf8 -LiteralPath overlay/dashboard.html
+          $script = [regex]::Match($page, '(?s)<script>(.*?)</script>')
+          if (-not $script.Success) { throw 'Dashboard script was not found' }
+          $script.Groups[1].Value | node --check -
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check release archive reproducibility
+        run: |
+          $first = Join-Path $env:RUNNER_TEMP 'overlay-a'
+          $second = Join-Path $env:RUNNER_TEMP 'overlay-b'
+          python tools/package_release.py --version v0.1.0 --output-dir $first
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/package_release.py --version v0.1.0 --output-dir $second
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $archive = 'AIUsageTracker-Desktop-v0.1.0-windows-x64-overlay.zip'
+          $firstHash = (Get-FileHash -Algorithm SHA256 (Join-Path $first $archive)).Hash
+          $secondHash = (Get-FileHash -Algorithm SHA256 (Join-Path $second $archive)).Hash
+          if ($firstHash -ne $secondHash) { throw 'Release archive is not reproducible' }
+      - name: Upload Windows acceptance candidate
+        if: matrix.python-version == '3.13'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-x64-overlay-candidate
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/overlay-a/AIUsageTracker-Desktop-v0.1.0-windows-x64-overlay.zip
+            ${{ runner.temp }}/overlay-a/AIUsageTracker-Desktop-v0.1.0-windows-x64-overlay.zip.sha256
+
+  monitor-cold-start:
+    name: Monitor and dashboard cold start
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Start the pinned upstream Monitor and packaged dashboard
+        run: ./tests/windows_monitor_smoke.ps1

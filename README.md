@@ -7,7 +7,7 @@
 <p align="center">在 Windows 上集中查看 AI 用量和订阅额度。按日期、来源和模型回看本机 Token 记录。</p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a> · <a href="#数据来源与配置">数据来源与配置</a> · <a href="#许可证">MIT 许可证</a>
+  <a href="#快速开始">快速开始</a> · <a href="#核对-codex-用量">核对 Codex 用量</a> · <a href="docs/release.md">便携包与回退</a> · <a href="#许可证">MIT 许可证</a>
 </p>
 
 <p align="center">
@@ -20,9 +20,18 @@
 - **用量趋势**支持今日、近 7 天、近 15 天和近 30 天视图。可以按来源筛选，也可以点选图表中的日期查看当日明细。
 - **明细分析**可在来源与模型视图间切换。记录包含输入和输出 Token 时，可展开模型查看拆分用量。
 - **订阅额度**集中显示本机 Monitor 提供的额度状态，并在数据可用时显示剩余比例和重置时间。
+- **统计核对**分别显示面板读取时间、历史采集时间和额度更新时间。启用 Codex 离线对账后，可查看尚未进入采集历史的用量差额，以及可核对的缓存读取拆分。
 - **桌面体验**支持无边框窗口和置顶，也可直接在浏览器打开。面板每分钟自动刷新，支持手动刷新。
 
 ## 快速开始
+
+### 合成数据演示
+
+用 Python 3.12 或 3.13 在仓库根目录启动。演示在独立的本机端口展示当天合成的趋势、额度和缓存读数。
+
+```powershell
+python tools/demo.py --open
+```
 
 ### 浏览器模式
 
@@ -50,6 +59,8 @@ python overlay/dashboard.py
 
 `launch.pyw` 启动或复用 Monitor 和面板服务，并在检测到 TokenUsageWidget 时启动采集器。pywebview 窗口可通过 `Ctrl+Alt+W` 关闭。
 
+默认采集器冷启动时，如果 `%APPDATA%\token-usage-widget\codex-sync\StartTokenMonitor.exe` 已安装，启动器会通过它同时启动 Codex 同步。自定义采集器路径优先。
+
 <details>
 <summary>计划任务与旧版启动方式</summary>
 
@@ -70,12 +81,20 @@ python overlay/dashboard.py
 | `AI_USAGE_TRACKER_COLLECTOR` | TokenUsageWidget 可执行文件，默认为 `%LOCALAPPDATA%\Programs\TokenUsageWidget\token-usage-widget.exe`。 |
 | `AI_USAGE_TRACKER_WIDGET_PYTHON` | 若 pywebview 安装在单独环境，可指定该环境的 `pythonw.exe`。 |
 | `DOTNET_ROOT` | 指定 Monitor 使用的 .NET 目录。启动器也会查找 `%LOCALAPPDATA%\dotnet`。 |
+| `AI_USAGE_TRACKER_CCUSAGE` | 可选。已安装的兼容 `ccusage.exe` 完整路径，和下一个变量一起开启 Codex 对账。 |
+| `AI_USAGE_TRACKER_CODEX_TIMEZONE` | 可选。历史采集所用的 IANA 时区，例如 `Asia/Shanghai`。Windows、采集器和对账应使用相同的自然日边界。 |
 
 面板服务仅监听 `127.0.0.1:8765`。Monitor 的数据库、设置和日志位于 `%LOCALAPPDATA%\AIUsageTracker`，采集器在 `%APPDATA%\token-usage-widget` 保存历史与配置。面板的窗口状态、日志和 Edge 用户数据位于启动脚本所在目录。
 
+## 核对 Codex 用量
+
+同时配置上述两个环境变量并重启面板服务后，面板每分钟在后台发起一次 `ccusage codex daily` 离线对账。所用版本需支持 `--offline`、`--no-cost`、`--timezone`、`--json` 和日期范围。面板继续显示采集历史里的总量，连续两次发现当天的离线汇总高于采集历史时，会显示差额。两边对上后会清除落后提示。[ccusage Codex 数据源](https://github.com/ccusage/ccusage/blob/main/docs/guide/codex/index.md)
+
+Codex 总 Token 包含缓存读取。只有同日、同模型的总量对上后，面板才显示该记录的缓存读取拆分。旧历史或覆盖不全的统计区间会显示「无数据」。订阅额度由 Monitor 独立读取。
+
 ## 验证状态
 
-已使用合成数据检查首页、额度转换、30 天分析，以及历史缺失时的接口响应。浏览器检查覆盖了 7 天趋势、来源筛选、按日查看和展开模型明细。原生窗口、Edge 回退和真实账号采集仍待实机联调。
+Windows CI 使用 Python 3.12 和 3.13 检查汇总跨日、旧数据兼容、Codex 对账、接口独立失败、启动回退、JavaScript 语法和便携包可复现性。桌面实机与发布验收见便携包说明。[Windows 验收与打包](docs/release.md)
 
 ## 许可证
 

@@ -13,7 +13,7 @@ import os
 import sys
 import threading
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROAMING_DATA = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
@@ -90,7 +90,7 @@ def analytics_day_rows(sources):
         for raw_model, measurement in models.items():
             model = canon_model(raw_model) or "(未命名)"
             tokens = usage_number(measurement.get("tokens"))
-            if tokens is None:
+            if tokens is None or tokens < 0:
                 raise ValueError("History row has no valid token total")
 
             numeric_fields = ("input", "output")
@@ -120,19 +120,66 @@ def analytics_day_rows(sources):
     ))
 
 
-def build_analytics_payload(history, now=None):
+def history_days(history):
     if not isinstance(history, dict) or "_error" in history or not isinstance(history.get("days"), dict):
         raise ValueError("Unable to read valid usage history")
+    return history["days"]
+
+
+def history_timestamp(history):
+    timestamp = usage_number(history.get("lastUpdated"))
+    if timestamp is None or timestamp < 0:
+        return None
+    try:
+        return datetime.fromtimestamp(timestamp / 1000, timezone.utc).isoformat(timespec="seconds")
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def read_codex_usage():
+    days = history_days(read_history())
+    today = datetime.now().date()
+    totals = {}
+    for offset in range(ANALYTICS_DAYS):
+        date = (today - timedelta(days=offset)).isoformat()
+        codex = days.get(date, {}).get("codex", {})
+        for row in analytics_day_rows({"codex": codex}):
+            tokens = row["tokens"]
+            if tokens != int(tokens):
+                raise ValueError("Codex token count is not an integer")
+            totals[date, row["model"]] = int(tokens)
+    return totals
+
+
+def build_analytics_payload(history, now=None, codex_snapshot=None, window_controls=True):
+    records = history_days(history)
 
     now = now if now is not None else datetime.now()
     today = now.date()
-    history_days = history["days"]
+    status = {"state": "unavailable", "checked_at": None, "delta": None}
+    cache = {}
+    if codex_snapshot is not None:
+        status, cache = codex_snapshot
     days = []
     for offset in range(ANALYTICS_DAYS - 1, -1, -1):
         date = (today - timedelta(days=offset)).isoformat()
-        rows = analytics_day_rows(history_days.get(date, {}))
+        rows = analytics_day_rows(records.get(date, {}))
+        for row in rows:
+            if row["source_id"] == "codex":
+                counted = cache.get((date, row["model"]))
+                if counted is not None and counted[0] == row["tokens"]:
+                    cached = counted[1]
+                    if row["input"] is None or cached <= row["input"]:
+                        row["cached_input"] = cached
         days.append({"date": date, "has_records": bool(rows), "rows": rows})
-    return {"today": today.isoformat(), "updated": now.strftime("%H:%M:%S"), "days": days}
+    return {
+        "today": today.isoformat(),
+        "updated": now.strftime("%H:%M:%S"),
+        "history_updated_at": history_timestamp(history),
+        "codex_check": status,
+        "window_controls": window_controls,
+        "days": days,
+    }
 
 
 def read_quotas():
@@ -156,11 +203,9 @@ def fmt_tokens(n):
     return "%d" % n
 
 
-def build_payload():
-    hist = read_history()
-    api = read_quotas()
-    days = hist.get("days", {}) or {}
-    today = datetime.now().strftime("%Y-%m-%d")
+def build_usage_overview(history, now):
+    days = history_days(history)
+    today = now.date().isoformat()
 
     day_totals = {}
     for date, sources in days.items():
@@ -168,6 +213,8 @@ def build_payload():
         for _sid, models in (sources or {}).items():
             for _m, rec in (models or {}).items():
                 total += float((rec or {}).get("tokens", 0) or 0)
+        if not math.isfinite(total) or total < 0:
+            raise ValueError("Invalid daily token total")
         day_totals[date] = total
 
     def summarize(sources):
@@ -182,10 +229,11 @@ def build_payload():
                 rec = rec or {}
                 tok = float(rec.get("tokens", 0) or 0)
                 calls = int(rec.get("calls", 0) or 0)
+                input_tokens = usage_number(float(rec.get("input", 0) or 0)) or 0.0
                 bucket["tokens"] += tok
                 bucket["calls"] += calls
                 bucket["models"].append(
-                    {"model": model, "tokens": tok, "calls": calls, "input": float(rec.get("input", 0) or 0)}
+                    {"model": model, "tokens": tok, "calls": calls, "input": input_tokens}
                 )
         for bucket in out.values():
             bucket["models"].sort(key=lambda m: -m["tokens"])
@@ -194,7 +242,7 @@ def build_payload():
     today_sources = summarize(days.get(today, {}))
     today_total = sum(s["tokens"] for s in today_sources)
 
-    yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    yesterday = (now.date() - timedelta(days=1)).isoformat()
     yest_sources = summarize(days.get(yesterday, {}))
     yest_total = sum(s["tokens"] for s in yest_sources)
 
@@ -223,9 +271,48 @@ def build_payload():
         e["color"] = SOURCE_COLORS.get(ranked[0][0], e["color"])
         e["src_label"] = "+".join(k for k, _ in ranked)
 
-    # ---- quotas from the monitor API ----
+    trend = []
+    for i in range(13, -1, -1):
+        date = (now.date() - timedelta(days=i)).isoformat()
+        trend.append({"date": date, "tokens": day_totals.get(date, 0.0)})
+
+    return {
+        "updated": now.strftime("%H:%M:%S"),
+        "today": today,
+        "today_total": today_total,
+        "yesterday": yesterday,
+        "yesterday_total": yest_total,
+        "all_total": sum(day_totals.values()),
+        "today_sources": today_sources,
+        "view_sources": view_sources,
+        "view_label": view_label,
+        "models": models_view,
+        "trend": trend,
+        "fmt": {
+            "today_total": fmt_tokens(today_total),
+            "yesterday_total": fmt_tokens(yest_total),
+            "all_total": fmt_tokens(sum(day_totals.values())),
+        },
+    }
+
+
+def quota_details(api):
+    if not isinstance(api, dict):
+        raise ValueError("Invalid quota response")
+    providers = api.get("providers")
+    if providers is None:
+        providers = []
+    if not isinstance(providers, list):
+        raise ValueError("Invalid quota response")
+
+    def used_percent(record):
+        value = float(record.get("used_percent") or 0)
+        if not math.isfinite(value):
+            raise ValueError("Invalid quota percentage")
+        return value
+
     quotas = []
-    for prov in (api.get("providers") or []):
+    for prov in providers:
         if not isinstance(prov, dict):
             continue
         details = []
@@ -235,7 +322,7 @@ def build_payload():
             details.append(
                 {
                     "label": d.get("name") or d.get("window_kind") or "quota",
-                    "used": float(d.get("used_percent", 0) or 0),
+                    "used": used_percent(d),
                     "reset": d.get("next_reset_time") or "",
                     "kind": d.get("window_kind") or "quota",
                 }
@@ -244,7 +331,7 @@ def build_payload():
             details.append(
                 {
                     "label": "本周额度",
-                    "used": float(prov.get("used_percent", 0) or 0),
+                    "used": used_percent(prov),
                     "reset": prov.get("next_reset_time") or "",
                     "kind": "quota",
                 }
@@ -261,35 +348,25 @@ def build_payload():
             }
         )
 
-    quota_error = api.get("_error") or ""
+    return quotas
 
-    # ---- 14 day sparkline ----
-    trend = []
-    base = datetime.now()
-    for i in range(13, -1, -1):
-        date = (base - timedelta(days=i)).strftime("%Y-%m-%d")
-        trend.append({"date": date, "tokens": day_totals.get(date, 0.0)})
 
-    return {
-        "updated": datetime.now().strftime("%H:%M:%S"),
-        "today": today,
-        "today_total": today_total,
-        "yesterday": yesterday,
-        "yesterday_total": yest_total,
-        "all_total": sum(day_totals.values()),
-        "today_sources": today_sources,
-        "view_sources": view_sources,
-        "view_label": view_label,
-        "models": models_view,
-        "trend": trend,
-        "quotas": quotas,
-        "quota_error": quota_error,
-        "fmt": {
-            "today_total": fmt_tokens(today_total),
-            "yesterday_total": fmt_tokens(yest_total),
-            "all_total": fmt_tokens(sum(day_totals.values())),
-        },
-    }
+def build_payload(history=None, api=None):
+    now = datetime.now()
+    if history is None:
+        history = read_history()
+    if api is None:
+        api = read_quotas()
+    try:
+        usage = build_usage_overview(history, now)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        usage = build_usage_overview({"days": {}}, now)
+    try:
+        quotas = quota_details(api)
+        quota_error = api.get("_error") or ""
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        quotas, quota_error = [], "额度数据暂时无法读取"
+    return {**usage, "quotas": quotas, "quota_error": quota_error}
 
 
 POS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "widget-pos.json")
@@ -425,6 +502,18 @@ def win_close():
 
 
 class Handler(BaseHTTPRequestHandler):
+    window_controls = True
+
+    def load_history(self):
+        return read_history()
+
+    def load_quotas(self):
+        return read_quotas()
+
+    def get_codex_snapshot(self, today):
+        checker = getattr(self.server, "codex_checker", None)
+        return checker.snapshot(today) if checker is not None else None
+
     def log_message(self, *args):  # silence access log
         pass
 
@@ -439,16 +528,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         path = self.path.partition("?")[0]
+        if not self.window_controls and path in {"/move", "/pin", "/close"}:
+            return self._json({"error": "此会话未启用桌面窗口操作"}, status=403)
+
         if path == "/analytics.json":
+            now = datetime.now()
             try:
-                payload = build_analytics_payload(read_history())
+                payload = build_analytics_payload(
+                    self.load_history(), now=now,
+                    codex_snapshot=self.get_codex_snapshot(now.date().isoformat()),
+                    window_controls=self.window_controls,
+                )
             except (AttributeError, TypeError, ValueError, OverflowError):
-                return self._json({"error": "用量记录暂时无法读取"}, status=503)
+                return self._json({
+                    "error": "用量记录暂时无法读取", "window_controls": self.window_controls,
+                }, status=503)
             return self._json(payload)
 
-        if not self.path.startswith("/data.json"):
+        if self.window_controls and path != "/data.json":
             log("GET %s" % path)
-        if self.path.startswith("/move"):
+        if path == "/move":
             dx = dy = 0
             for part in self.path.split("?", 1)[-1].split("&"):
                 k, _, v = part.partition("=")
@@ -459,24 +558,17 @@ class Handler(BaseHTTPRequestHandler):
             win_move(dx, dy)
             return self._json({"ok": True})
 
-        if self.path.startswith("/pin"):
+        if path == "/pin":
             toggle = "toggle=1" in self.path
             state = win_pin(toggle=toggle)
             return self._json({"topmost": bool(state)})
 
-        if self.path.startswith("/close"):
+        if path == "/close":
             win_close()
             return self._json({"ok": True})
 
-        if self.path.startswith("/data.json"):
-            body = json.dumps(build_payload(), ensure_ascii=False).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
+        if path == "/data.json":
+            return self._json(build_payload(self.load_history(), self.load_quotas()))
 
         is_logo = path == "/logo.png"
         try:
@@ -562,12 +654,26 @@ def main():
     except OSError as exc:
         log("bind failed on %d: %s" % (PORT, exc))
         return 1
-    log("dashboard listening on http://127.0.0.1:%d" % PORT)
-    threading.Thread(target=guard_collector_window, daemon=True).start()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    with server:
+        checker = None
+        executable = os.environ.get("AI_USAGE_TRACKER_CCUSAGE")
+        timezone_name = os.environ.get("AI_USAGE_TRACKER_CODEX_TIMEZONE")
+        if executable and timezone_name:
+            from codex_check import CodexChecker
+
+            checker = CodexChecker(executable, timezone_name, read_codex_usage, canon_model)
+            server.codex_checker = checker
+            checker.start()
+
+        log("dashboard listening on http://127.0.0.1:%d" % PORT)
+        threading.Thread(target=guard_collector_window, daemon=True).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if checker is not None:
+                checker.stop()
     return 0
 
 
