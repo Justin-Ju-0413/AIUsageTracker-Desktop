@@ -115,6 +115,18 @@ function Wait-SmokeEndpoint($Process, [int]$Port, $Path, $Description) {
     throw "$Description did not become ready on its expected endpoint."
 }
 
+function Stop-SmokeChild($Process) {
+    if (-not $Process) { return }
+    try {
+        if (-not $Process.HasExited) {
+            $Process.Kill($true)
+            if (-not $Process.WaitForExit(10000)) { throw 'Smoke child did not exit.' }
+        }
+    } finally {
+        $Process.Dispose()
+    }
+}
+
 $monitor = $null
 $dashboard = $null
 try {
@@ -124,6 +136,23 @@ try {
         throw 'The upstream Monitor grouped quota response was missing its providers array.'
     }
     Write-Output 'Upstream Monitor v2.4.6 started from the verified package and served its grouped quota contract.'
+
+    # Let upstream create its real schema, then prepare and protect old samples while it is stopped.
+    $initialMonitor = $monitor
+    $monitor = $null
+    Stop-SmokeChild $initialMonitor
+    $database = Join-Path $appData 'AIUsageTracker/usage.db'
+    $archiveFixture = Join-Path $work 'monitor-archive-fixture.json'
+    $archiveSmoke = Join-Path $PSScriptRoot 'smoke_monitor_archive.py'
+    & $python -B $archiveSmoke prepare $database $archiveFixture --overlay $portable
+    if ($LASTEXITCODE) { throw 'Could not prepare the native Monitor quota archive fixture.' }
+
+    $monitor = Start-SmokeChild $monitorExe.FullName $monitorExe.Directory.FullName
+    $grouped = Wait-SmokeEndpoint $monitor 5000 '/api/usage/grouped' 'Upstream Monitor with archival protection' | ConvertFrom-Json -AsHashtable
+    # Cached startup schedules provider work. Queue a local refresh so the test never waits for the five-minute interval.
+    $null = Invoke-WebRequest -Uri 'http://127.0.0.1:5000/api/refresh' -Method Post -NoProxy -MaximumRedirection 0 -TimeoutSec 5
+    & $python -B $archiveSmoke verify $database $archiveFixture
+    if ($LASTEXITCODE) { throw 'Monitor compaction did not preserve the native quota archive fixture.' }
 
     $dashboard = Start-SmokeChild $python $portable @('-B', 'dashboard.py') @{ AI_USAGE_TRACKER_HISTORY = $history }
     $page = Wait-SmokeEndpoint $dashboard 8765 '/' 'Packaged dashboard'
@@ -155,12 +184,6 @@ try {
     Write-Output 'Packaged dashboard served HTML, synthetic analytics, and the real Monitor quota response.'
 } finally {
     foreach ($process in $dashboard, $monitor) {
-        if ($process) {
-            try {
-                if (-not $process.HasExited) { $process.Kill($true); $null = $process.WaitForExit(10000) }
-            } finally {
-                $process.Dispose()
-            }
-        }
+        Stop-SmokeChild $process
     }
 }

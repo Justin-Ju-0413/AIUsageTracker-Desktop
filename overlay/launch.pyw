@@ -9,10 +9,14 @@ Starts, fully detached from any calling shell:
 Proxy env vars are stripped so Codex queries use the system proxy setting.
 """
 import os
+import sqlite3
 import subprocess
 import sys
 import time
 from importlib.util import find_spec
+from pathlib import Path
+
+from monitor_backup import install_monitor_archive
 
 APP = os.path.dirname(os.path.abspath(__file__))
 LOCAL_DATA = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
@@ -324,19 +328,95 @@ def start_panel(base):
     make_widget(("AI 用量", "127.0.0.1"), DASHBOARD_GEOM, wait=14.0)
 
 
-def main():
-    base = clean_env()
+def monitor_database():
+    """Match the upstream Monitor's Windows LocalApplicationData known folder."""
+    if sys.platform != "win32":
+        return Path(LOCAL_DATA) / "AIUsageTracker" / "usage.db"
 
-    if port_open(5000):
+    import ctypes
+
+    local_data = ctypes.create_unicode_buffer(260)
+    # CSIDL_LOCAL_APPDATA maps to the same known folder used by .NET.
+    result = ctypes.windll.shell32.SHGetFolderPathW(None, 0x001C, None, 0, local_data)
+    if result != 0 or not local_data.value:
+        raise OSError(f"Cannot resolve Monitor LocalApplicationData (HRESULT {result:#x})")
+    return Path(local_data.value) / "AIUsageTracker" / "usage.db"
+
+
+def log_monitor_archive_error(error):
+    message = f"Monitor quota archive: {error}"
+    print(message)
+    try:
+        with (Path(APP) / "dashboard.log").open("a", encoding="utf-8") as log:
+            log.write(f"{time.strftime('%m-%d %H:%M:%S')}  {message}\n")
+    except OSError:
+        pass
+
+
+def wait_for_monitor_archive(database, process):
+    # A fresh profile has no samples to lose. Wait for Monitor to create its own schema.
+    deadline = time.monotonic() + 15
+    last_lock_error = None
+    while time.monotonic() < deadline:
+        try:
+            if install_monitor_archive(database):
+                return
+        except sqlite3.OperationalError as error:
+            code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+            if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            last_lock_error = error
+        if process is not None and process.poll() is not None:
+            break
+        time.sleep(0.2)
+    raise OSError("Monitor did not initialize the provider_history archive") from last_lock_error
+
+
+def start_monitor(base):
+    running = port_open(5000)
+    if not running and not os.path.isfile(MONITOR):
+        print("MISSING:", MONITOR)
+        return False
+
+    try:
+        database = monitor_database()
+        archive_ready = install_monitor_archive(database)
+    except (OSError, sqlite3.Error, ValueError) as error:
+        log_monitor_archive_error(error)
+        # Starting against an existing database after this failure could prune unarchived rows.
+        return False
+
+    process = None
+    if running:
         print("monitor already listening on 5000 - reusing it")
-    elif os.path.isfile(MONITOR):
+    else:
         env_m = base.copy()
         if os.path.isdir(USER_DOTNET):
             env_m.setdefault("DOTNET_ROOT", USER_DOTNET)
-        print("monitor pid=", spawn(MONITOR, os.path.dirname(MONITOR), env_m).pid)
-    else:
-        print("MISSING:", MONITOR)
+        process = spawn(MONITOR, os.path.dirname(MONITOR), env_m)
+        print("monitor pid=", process.pid)
 
+    if archive_ready:
+        return True
+
+    try:
+        wait_for_monitor_archive(database, process)
+    except (OSError, sqlite3.Error, ValueError) as error:
+        log_monitor_archive_error(error)
+        # Stop only a Monitor we just started so it cannot later prune unarchived rows.
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+            except OSError as stop_error:
+                log_monitor_archive_error(f"Could not stop the newly started Monitor: {stop_error}")
+        return False
+    return True
+
+
+def main():
+    base = clean_env()
+
+    start_monitor(base)
     start_panel(base)
 
     # The optional Codex launcher starts both the default widget and its sync process.
@@ -361,4 +441,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--monitor-only"]:
+        sys.exit(0 if start_monitor(clean_env()) else 1)
     sys.exit(main())

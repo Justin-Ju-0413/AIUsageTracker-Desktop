@@ -65,7 +65,7 @@ python overlay/dashboard.py
 <details>
 <summary>计划任务与旧版启动方式</summary>
 
-`start-monitor.vbs` 调用已配置的 `AIUsageTracker` Windows 计划任务。`start-silent.vbs` 提供使用上游 WPF Tracker 的旧启动方式。
+`start-monitor.vbs` 调用已配置的 `AIUsageTracker` Windows 计划任务，任务应运行 `pythonw launch.pyw`。`start-silent.vbs` 先通过同一启动器准备 Monitor，再打开上游 WPF Tracker。这个入口使用 PATH 中的 `pythonw.exe`，也接受 `AI_USAGE_TRACKER_WIDGET_PYTHON` 指定的解释器。
 
 </details>
 
@@ -89,6 +89,14 @@ python overlay/dashboard.py
 
 日历视图读取本机已保存的历史，当前期间统计到今天。日期或月份没有记录时，折线图保留断点。仪表盘顶部的「今日 Token」和「近 15 天累计」是全来源概览。
 
+### Monitor 旧额度采样归档
+
+桌面启动器会在启动 Monitor 前，把已有额度采样复制到 `usage.db` 内的 `provider_history_archive` 表。归档初始化后，Monitor 更新或精简原表时，SQLite 会在同一次事务中保留被修改或删除的原始值。相同记录重复启动只保存一次，Monitor 仍按上游规则维护在线表。
+
+归档与 Monitor 数据库一起保存在本机，适用于找回被精简的额度采样。可以用 SQLite 打开 `usage.db` 并查询 `provider_history_archive`，按 `fetched_at` 查看原始采样时间，按 `archived_at_utc` 查看归档时间。候选版从启用时仍存在的记录开始归档。若要防止整个数据库文件损坏或被删除，还需要独立的 SQLite 备份副本。
+
+如果现有数据库的归档初始化失败，启动器会把原因写入便携目录下的 `dashboard.log`，面板和 Token 采集仍可启动。使用面板启动器可确保归档初始化先于 Monitor 的精简过程。
+
 ## 核对 Codex 用量
 
 同时配置上述两个环境变量并重启面板服务后，面板每分钟在后台发起一次 `ccusage codex daily` 离线对账。所用版本需支持 `--offline`、`--no-cost`、`--timezone`、`--json` 和日期范围。面板继续显示采集历史里的总量，连续两次发现当天的离线汇总高于采集历史时，会显示差额。两边对上后会清除落后提示。[ccusage Codex 数据源](https://github.com/ccusage/ccusage/blob/main/docs/guide/codex/index.md)
@@ -97,7 +105,7 @@ Codex 总 Token 包含缓存读取。只有同日、同模型的总量对上后�
 
 ## 验证状态
 
-Windows CI 使用 Python 3.12 和 3.13 检查汇总跨日、旧数据兼容、Codex 对账、接口独立失败、启动回退、JavaScript 语法和便携包可复现性。桌面实机与发布验收见便携包说明。[Windows 验收与打包](docs/release.md)
+Windows CI 使用 Python 3.12 和 3.13 检查汇总跨日、旧数据兼容、Codex 对账、接口独立失败、启动回退、额度采样归档、JavaScript 语法和便携包可复现性。桌面实机与发布验收见便携包说明。[Windows 验收与打包](docs/release.md)
 
 ## 许可证
 
