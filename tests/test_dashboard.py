@@ -103,8 +103,10 @@ class DashboardHttpTests(unittest.TestCase):
         return self.opener.open(f"http://127.0.0.1:{self.server.server_port}{route}", timeout=4)
 
     def test_invalid_history_still_serves_quotas(self):
-        self.server.history = {"days": {datetime.now().date().isoformat(): {"codex": {"bad": {"tokens": -1}}}}}
-        with self.assertRaises(HTTPError) as error:
+        now = datetime(2026, 12, 1, 12)
+        self.server.history = {"days": {now.date().isoformat(): {"codex": {"bad": {"tokens": -1}}}}}
+        with patch.object(dashboard, "datetime", wraps=datetime) as clock, self.assertRaises(HTTPError) as error:
+            clock.now.return_value = now
             self.get("/analytics.json")
         with error.exception as response:
             self.assertEqual(response.code, 503)
@@ -124,6 +126,25 @@ class DashboardHttpTests(unittest.TestCase):
             payload = json.load(response)
         self.assertEqual(len(payload["days"]), 30)
         self.assertFalse(payload["window_controls"])
+
+    def test_analytics_serves_codex_checker_results(self):
+        now = datetime(2026, 12, 1, 12)
+        today = now.date().isoformat()
+        self.server.history = {"days": {today: {"codex": {"demo": {"tokens": 45, "input": 42}}}}}
+        status = {"state": "lagging", "checked_at": "2026-12-01T12:00:00+00:00", "delta": 60}
+
+        class FixtureChecker:
+            def snapshot(self, day):
+                return status, {(day, "demo"): (45, 30)}
+
+        self.server.codex_checker = FixtureChecker()
+        with patch.object(dashboard, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            with self.get("/analytics.json") as response:
+                payload = json.load(response)
+        row = next(day["rows"][0] for day in payload["days"] if day["date"] == today)
+        self.assertEqual(payload["codex_check"], status)
+        self.assertEqual((row["tokens"], row["cached_input"]), (45, 30))
 
     def test_demo_handler_blocks_every_native_action_and_serves_assets(self):
         with patch.object(dashboard, "win_move") as move, patch.object(dashboard, "win_pin") as pin, \
