@@ -13,8 +13,7 @@ from unittest.mock import Mock, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "overlay"))
-from dashboard import Handler, bind_dashboard
-from ota_controller import CHECK_INTERVAL, UpdateController
+from dashboard import CHECK_INTERVAL, Handler, UpdateController, bind_dashboard
 from ota_release import RUNTIME_REQUIRED, IncompatibleRelease, RateLimited
 
 
@@ -39,8 +38,8 @@ class UpdateApiTests(unittest.TestCase):
         self.worker.start()
         self.addCleanup(self.finish_server)
 
-    def new_controller(self):
-        return UpdateController(self.root, "v0.2.0", "a" * 32, self.port, source=self.source, clock=self.clock)
+    def new_controller(self, version="v0.2.0"):
+        return UpdateController(self.root, version, "a" * 32, self.port, source=self.source, clock=self.clock)
 
     def finish_server(self):
         self.controller.stop()
@@ -91,13 +90,17 @@ class UpdateApiTests(unittest.TestCase):
         self.assertEqual(self.post("check")[0], 404)
 
     def test_preferences_persist_and_automatic_checks_are_daily(self):
+        self.assertIsNone(self.request()[1]["checkOutcome"])
         self.assertEqual(self.post("settings", {"autoCheck": False})[0], 202)
         self.assertFalse(self.new_controller().status()["autoCheck"])
         self.assertFalse(self.controller.check(automatic=True))
         self.assertEqual(self.post("settings", {"autoCheck": True})[0], 202)
         first = self.clock.return_value
         self.assertTrue(self.controller.check(automatic=True))
-        self.assertIsNotNone(self.wait_result()["lastChecked"])
+        result = self.wait_result()
+        self.assertIsNotNone(result["lastChecked"])
+        self.assertEqual(result["checkOutcome"], "current")
+        self.assertEqual(result["retryAt"], 0)
         self.clock.return_value = first + CHECK_INTERVAL - 1
         self.assertFalse(self.new_controller().check(automatic=True))
         self.clock.return_value += 1
@@ -108,17 +111,114 @@ class UpdateApiTests(unittest.TestCase):
     def test_rate_limit_and_incompatible_release_are_safe_for_manual_check(self):
         self.source.latest.side_effect = RateLimited(60)
         self.assertEqual(self.post("check")[0], 202)
-        self.assertEqual(self.wait_result()["phase"], "error")
+        result = self.wait_result()
+        self.assertEqual(result["phase"], "error")
+        self.assertEqual(result["checkOutcome"], "rate-limited")
+        self.assertEqual(result["retryAt"], self.clock.return_value + 60)
         self.clock.return_value += 30
         self.assertEqual(self.post("check")[0], 409)
+        restarted = self.new_controller()
+        self.assertFalse(restarted.check())
+        self.assertEqual(restarted.status()["error"], result["error"])
+        self.assertEqual(restarted.status()["lastChecked"], result["lastChecked"])
         self.clock.return_value += 31
+        self.assertEqual(restarted.status()["retryAt"], 0)
+        self.assertEqual(restarted.status()["checkOutcome"], "rate-limited")
         self.source.latest.side_effect = IncompatibleRelease("v0.3.0", "publication notes")
         self.assertEqual(self.post("check")[0], 202)
         result = self.wait_result()
         self.assertEqual(result["available"], "v0.3.0")
+        self.assertEqual(result["checkOutcome"], "manual-install")
+        self.assertEqual(result["retryAt"], 0)
         self.assertFalse(result["installable"])
         self.assertEqual(self.post("install", {"version": "v0.3.0"})[0], 409)
         self.source.stage.assert_not_called()
+
+    def test_discovers_release_without_persisting_installer_information(self):
+        self.source.latest.return_value = {
+            "version": "v0.2.1", "url": "https://github.com/releases/tag/v0.2.1", "notes": "Release notes",
+        }
+        self.assertEqual(self.post("check")[0], 202)
+        before = self.wait_result()
+        self.assertEqual(before["checkOutcome"], "available")
+        self.assertEqual(before["available"], "v0.2.1")
+        preferences = self.controller.store.read_preferences()
+        self.assertEqual(preferences["checkOutcome"], "available")
+        self.assertTrue({"available", "releaseUrl", "notes", "url", "digest"}.isdisjoint(preferences))
+        after = self.new_controller().status()
+        self.assertEqual(after["checkOutcome"], "available")
+        self.assertEqual(after["lastChecked"], before["lastChecked"])
+        self.assertIsNone(after["available"])
+        self.assertIsNone(after["releaseUrl"])
+        self.assertFalse(after["installable"])
+
+    def test_last_completed_network_outcome_survives_restart_and_in_flight_check(self):
+        self.source.latest.side_effect = OSError("Offline")
+        self.assertEqual(self.post("check")[0], 202)
+        before = self.wait_result()
+        self.assertEqual(before["checkOutcome"], "network-error")
+        self.assertEqual(before["phase"], "error")
+        restarted = self.new_controller()
+        self.assertEqual(restarted.status()["error"], before["error"])
+        self.assertEqual(restarted.status()["phase"], "error")
+        with patch.object(restarted.store, "view", return_value={"phase": "rolled-back", "error": "Rollback details"}):
+            state = restarted.status()
+            self.assertEqual(state["phase"], "rolled-back")
+            self.assertEqual(state["error"], "Rollback details")
+            self.assertEqual(state["checkOutcome"], "network-error")
+
+        self.clock.return_value += 11
+        complete = threading.Event()
+        self.addCleanup(complete.set)
+
+        def wait_for_completion():
+            complete.wait(timeout=2)
+            return None
+
+        self.source.latest.side_effect = wait_for_completion
+        self.assertEqual(self.post("check")[0], 202)
+        checking = self.request()[1]
+        self.assertEqual(checking["phase"], "checking")
+        self.assertEqual(checking["lastChecked"], before["lastChecked"])
+        self.assertEqual(checking["checkOutcome"], "network-error")
+        complete.set()
+        after = self.wait_result()
+        self.assertEqual(after["checkOutcome"], "current")
+        self.assertNotEqual(after["lastChecked"], before["lastChecked"])
+        self.assertEqual(after["error"], "")
+
+    def test_legacy_cooldown_and_invalid_saved_outcomes(self):
+        self.controller.store.write_preferences({"retryAt": self.clock.return_value - 1})
+        legacy = self.new_controller().status()
+        self.assertEqual(legacy["checkOutcome"], "rate-limited")
+        self.assertEqual(legacy["retryAt"], 0)
+        self.assertEqual(legacy["phase"], "error")
+        self.assertIn("GitHub", legacy["error"])
+        for invalid in (["current"], False, "unknown-outcome"):
+            self.controller.store.write_preferences({
+                "checkOutcome": invalid, "checkedVersion": "v0.2.0", "retryAt": True,
+            })
+            state = self.new_controller().status()
+            self.assertIsNone(state["checkOutcome"])
+            self.assertEqual(state["retryAt"], 0)
+
+    def test_version_change_invalidates_previous_check_outcome_but_keeps_rate_limit(self):
+        self.controller.store.write_preferences({
+            "checkOutcome": "current", "checkedVersion": "v0.2.1",
+            "lastChecked": "2027-01-15T08:00:00+00:00",
+        })
+        current = self.new_controller("v0.2.0").status()
+        self.assertIsNone(current["checkOutcome"])
+        self.assertIsNone(current["lastChecked"])
+        self.assertEqual(self.new_controller("v0.2.1").status()["checkOutcome"], "current")
+        self.controller.store.write_preferences({
+            "checkOutcome": "rate-limited", "checkedVersion": "v0.2.1",
+            "retryAt": self.clock.return_value + 30,
+        })
+        restarted = self.new_controller("v0.2.0")
+        self.assertEqual(restarted.status()["checkOutcome"], "rate-limited")
+        self.assertEqual(restarted.status()["retryAt"], self.clock.return_value + 30)
+        self.assertFalse(restarted.check())
 
     def test_install_requires_discovered_version_and_is_single_flight(self):
         self.source.latest.return_value = {"version": "v0.2.1", "notes": "next"}

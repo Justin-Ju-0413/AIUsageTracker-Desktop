@@ -14,6 +14,7 @@
   const confirm = item('confirm');
   const cancel = item('cancel');
   const localTime = new Intl.DateTimeFormat('zh-CN', {dateStyle: 'medium', timeStyle: 'short'});
+  const localRetryTime = new Intl.DateTimeFormat('zh-CN', {dateStyle: 'medium', timeStyle: 'medium'});
   const phases = {
     checking: '正在检查正式版本…',
     downloading: '正在下载和校验更新…',
@@ -33,6 +34,7 @@
   let reloading = false;
   let reconnecting = false;
   let error = '';
+  let checkError = false;
 
   function text(element, value) {
     if (element.textContent !== value) element.textContent = value;
@@ -45,6 +47,25 @@
 
   function busy() {
     return requesting || Boolean(transition) || busyPhases.has(snapshot?.phase);
+  }
+
+  function retryDeadline() {
+    if (snapshot?.checkOutcome !== 'rate-limited') return 0;
+    const retryAt = snapshot?.retryAt;
+    if (!Number.isFinite(retryAt)) return 0;
+    const timestamp = new Date(retryAt * 1000).getTime();
+    return timestamp > Date.now() ? timestamp : 0;
+  }
+
+  function checkStatus(installable, retry) {
+    const {available, checkOutcome, lastChecked} = snapshot;
+    if (checkOutcome === 'rate-limited') {
+      return retry ? 'GitHub 暂时限制了更新检查。' : '上次更新检查遇到 GitHub 限流，现在可以重试。';
+    }
+    if (checkOutcome === 'network-error') return '上次更新检查未完成，请检查网络后重试。';
+    if (available) return installable ? '有新版本可安装。' : '此版本需要手动安装。';
+    if (checkOutcome === 'current') return '已是最新正式版。';
+    return lastChecked ? '请重新检查，确认是否有新版本。' : '尚未检查更新。';
   }
 
   function render() {
@@ -62,13 +83,20 @@
     text(item('available'), available || '—');
     text(checked, Number.isFinite(lastTime) ? localTime.format(lastTime) : '—');
     checked.dateTime = Number.isFinite(lastTime) ? lastChecked : '';
-    const idle = available ? (installable ? '有新版本可安装。' : '此版本需要手动安装。') :
-      (lastChecked ? '已是最新正式版。' : '尚未检查更新。');
-    text(status, reconnecting ? '正在等待面板服务重新连接…' : phases[phase] || idle);
-    const message = error || snapshot.error || '';
+    const retry = retryDeadline();
+    const retryTime = item('retry-time');
+    item('retry-label').hidden = item('retry').hidden = !retry;
+    text(retryTime, retry ? localRetryTime.format(retry) : '');
+    retryTime.dateTime = retry ? new Date(retry).toISOString() : '';
+    const failedCheck = ['rate-limited', 'network-error'].includes(snapshot.checkOutcome);
+    const phaseMessage = phase === 'error' && failedCheck ? '' : phases[phase];
+    const statusText = reconnecting ? '正在等待面板服务重新连接…' : phaseMessage || checkStatus(installable, retry);
+    text(status, statusText);
+    const message = error || (snapshot.error !== statusText ? snapshot.error : '') || '';
     text(item('error'), message);
     item('error').hidden = !message;
-    check.disabled = automatic.disabled = actionDisabled;
+    check.disabled = actionDisabled || Boolean(retry);
+    automatic.disabled = actionDisabled;
     automatic.checked = autoCheck !== false;
     install.hidden = !installable;
     install.disabled = actionDisabled;
@@ -94,7 +122,8 @@
     window.clearTimeout(timer);
     if (snapshot && !reloading) {
       const delay = busy() || reconnecting ? 1000 : dialog.open ? 3000 : 30000;
-      timer = window.setTimeout(refresh, delay);
+      const retryDelay = retryDeadline() - Date.now();
+      timer = window.setTimeout(refresh, retryDelay > 0 ? Math.min(delay, retryDelay) : delay);
     }
   }
 
@@ -135,6 +164,12 @@
       if (confirmation && (busyPhases.has(next.phase) || confirmation.version !== (
         confirmation.action === 'install' ? next.available : next.previous
       ))) confirmation = null;
+      if (checkError && next.checkOutcome && next.lastChecked && (
+        next.lastChecked !== snapshot?.lastChecked || next.checkOutcome !== snapshot?.checkOutcome
+      )) {
+        error = '';
+        checkError = false;
+      }
       snapshot = next;
     } catch {
       reconnecting = Boolean(snapshot);
@@ -142,6 +177,7 @@
       if (transition && Date.now() >= transition.until) {
         transition = null;
         error = '等待更新结果超时。面板恢复连接后可再次检查。';
+        checkError = false;
       }
       reading = false;
       render();
@@ -150,8 +186,9 @@
   }
 
   async function command(action, payload = {}) {
-    if (!snapshot?.token || busy() || reconnecting) return;
+    if (!snapshot?.token || busy() || reconnecting || (action === 'check' && retryDeadline())) return;
     error = '';
+    checkError = false;
     if (action === 'install' || action === 'rollback') {
       transition = {token: snapshot.token, until: Date.now() + 120000, active: false};
     }
@@ -167,12 +204,16 @@
         transition = null;
         const result = await response.json().catch(() => null);
         error = typeof result?.error === 'string' ? result.error : '操作未能提交，请检查更新状态后重试。';
+        checkError = action === 'check';
       } else if (action === 'settings') {
         snapshot.autoCheck = payload.autoCheck;
       }
     } catch {
       if (transition) reconnecting = true;
-      else error = '暂时无法连接面板服务，请稍后重试。';
+      else {
+        error = '暂时无法连接面板服务，请稍后重试。';
+        checkError = action === 'check';
+      }
     } finally {
       requesting = false;
       render();
