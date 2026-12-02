@@ -145,7 +145,7 @@ class ReleaseSourceTests(unittest.TestCase):
             source.latest()
         source = make_source(make_zip(), download=TimeoutError("transfer stalled"))
         with tempfile.TemporaryDirectory() as path:
-            destination = Path(path) / "runtime"
+            destination = Path(path).resolve() / "runtime"
             destination.mkdir()
             with self.assertRaises(ReleaseError):
                 source.stage(source.latest(), destination)
@@ -171,7 +171,7 @@ class ReleaseSourceTests(unittest.TestCase):
         self.assertEqual(release["url"], f"{RELEASES_URL}/tag/{TAG}")
         self.assertIn("Example release", release["notes"])
         with tempfile.TemporaryDirectory() as path:
-            destination = Path(path) / "runtime"
+            destination = Path(path).resolve() / "runtime"
             destination.mkdir()
             manifest = source.stage(release, destination)
             self.assertEqual({item.name for item in destination.iterdir()}, {*RUNTIME_REQUIRED, MANIFEST_NAME})
@@ -190,7 +190,7 @@ class ReleaseSourceTests(unittest.TestCase):
                    make_source(payload, download=bytes([payload[0] ^ 1]) + payload[1:]))
         for source in sources:
             with self.subTest(source=source), tempfile.TemporaryDirectory() as path:
-                destination = Path(path) / "runtime"
+                destination = Path(path).resolve() / "runtime"
                 destination.mkdir()
                 with self.assertRaises(ReleaseError):
                     source.stage(source.latest(), destination)
@@ -203,7 +203,7 @@ class ReleaseSourceTests(unittest.TestCase):
         for entry in ("../escaped.txt", "docs/CON.txt", "overlay/DASHBOARD.py", "C:/file", "docs/file.", symlink):
             with self.subTest(entry=entry), tempfile.TemporaryDirectory() as path:
                 source = make_source(make_zip(extra=entry))
-                destination = Path(path) / "runtime"
+                destination = Path(path).resolve() / "runtime"
                 destination.mkdir()
                 with self.assertRaises(ReleaseError):
                     source.stage(source.latest(), destination)
@@ -216,7 +216,7 @@ class ReleaseSourceTests(unittest.TestCase):
         for payload in cases:
             with tempfile.TemporaryDirectory() as path:
                 source = make_source(payload)
-                destination = Path(path) / "runtime"
+                destination = Path(path).resolve() / "runtime"
                 destination.mkdir()
                 with self.assertRaises(ReleaseError):
                     source.stage(source.latest(), destination)
@@ -225,7 +225,7 @@ class ReleaseSourceTests(unittest.TestCase):
     def test_future_bootstrap_protocol_preserves_manual_install_details(self):
         source = make_source(make_zip(manifest=make_manifest(bootstrap_api=BOOTSTRAP_API + 1)))
         with tempfile.TemporaryDirectory() as path:
-            destination = Path(path) / "runtime"
+            destination = Path(path).resolve() / "runtime"
             destination.mkdir()
             with self.assertRaises(IncompatibleRelease) as error:
                 source.stage(source.latest(), destination)
