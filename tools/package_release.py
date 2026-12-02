@@ -18,6 +18,7 @@ FILES = (
     "overlay/dashboard.py",
     "overlay/launch.pyw",
     "overlay/logo.png",
+    "overlay/monitor_backup.py",
     "overlay/start-monitor.vbs",
     "overlay/start-silent.vbs",
     "overlay/usage_charts.js",

@@ -38,9 +38,10 @@ Windows CI 也会保留同一次构建的 ZIP 和 SHA‑256，可在对应提交
 | pywebview | 记录 Windows、Python、pywebview 和 WebView2 版本。面板正确打开并安全关闭。 |
 | Microsoft Edge 回退 | 在未安装 pywebview 的测试环境启动。面板由 Edge 应用窗口呈现，窗口可以正常关闭。 |
 | TokenUsageWidget 冷启动 | 默认采集器从未运行状态启动，并在兼容的同步入口已安装时看到 Codex 同步启动。再次打开面板复用现有实例。 |
+| Monitor 旧额度采样 | 在测试数据库放入同一小时内的旧采样，启动前安装归档。让 Monitor 执行精简，核对原始采样仍能在 `provider_history_archive` 找到，并确认重复启动没有创建重复归档。 |
 | 用量与额度 | 旧历史、合成对账差额、采集追平、额度暂不可用分别显示预期状态。切换周、月、年和三种图表时，图表与明细使用相同的日期和来源筛选。 |
 | 发布文件 | 解压后的 README、演示、面板资源和两份许可均可用。ZIP 内容与打包名单一致。 |
 
-GitHub 托管的 Windows 冷启动检查使用官方上游便携包，验证真实 Monitor 及两个面板 JSON 接口。采集器验收在另一台干净 Windows x64 测试机或虚拟机中完成，因为 TokenUsageWidget 和同步入口使用 Windows 单实例机制。换一个解压目录仍可能复用运行中的实例。
+GitHub 托管的 Windows 冷启动检查使用官方上游便携包，验证真实 Monitor、旧额度采样归档及两个面板 JSON 接口。采集器验收在另一台干净 Windows x64 测试机或虚拟机中完成，因为 TokenUsageWidget 和同步入口使用 Windows 单实例机制。换一个解压目录仍可能复用运行中的实例。
 
 在测试环境按 README 安装采集器和兼容的 Codex 同步入口，确认它们尚未运行，再用 `pythonw launch.pyw` 启动。核对 Monitor 和面板都可访问、采集器和同步进程都启动、用量历史可读取。再次运行启动器，核对同一组进程仍在运行。采集器验证使用测试账户或合成会话，并在 Release 中记录实际测试版本。
