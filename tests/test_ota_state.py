@@ -170,7 +170,7 @@ class UpdateStateTests(unittest.TestCase):
             state = self.store._read()
             state["pending"]["started"] = True
             self.store._write(state)
-        wrong_nonce = self.start(version)
+        wrong_nonce = self.start(version, "-" + "a" * 42)
         self.assertFalse(ota.recover(self.store, port=self.port))
         self.assertTrue(ota._healthy(self.port, version, wrong_nonce))
         self.assertTrue(ota._stopped(self.port, version, wrong_nonce))
