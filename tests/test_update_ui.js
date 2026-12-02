@@ -8,6 +8,7 @@ const {runInNewContext} = require('node:vm');
 
 const ui = readFileSync(join(__dirname, '../overlay/update_ui.js'), 'utf8');
 const stableLink = 'https://github.com/Justin-Ju-0413/AIUsageTracker-Desktop/releases/tag/v0.2.1';
+const initialTime = Date.parse('2026-12-02T10:04:00Z');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 class Node {
@@ -43,13 +44,17 @@ function panel({search = '', enabled = true} = {}) {
   const nodes = new Map();
   const timers = new Map();
   let timer = 0;
+  let now = initialTime;
+  class Clock extends Date {
+    static now() { return now; }
+  }
   const get = name => {
     if (!nodes.has(name)) nodes.set(name, new Node());
     return nodes.get(name);
   };
   const window = {
     location: {search, reload: () => backend.reloads++},
-    setTimeout(callback) { timers.set(++timer, callback); return timer; },
+    setTimeout(callback, delay) { timers.set(++timer, {callback, delay}); return timer; },
     clearTimeout(id) { timers.delete(id); },
   };
   const fetch = async (url, options) => {
@@ -64,16 +69,18 @@ function panel({search = '', enabled = true} = {}) {
 
   runInNewContext(ui, {
     document: {getElementById: id => get(id.replace(/^update-/, ''))},
-    window, fetch, AbortSignal, URLSearchParams,
+    window, fetch, Date: Clock, AbortSignal, URLSearchParams,
   });
 
   return {
     backend,
     get,
-    async tick() {
-      const callback = [...timers.values()].at(-1);
+    delay: () => [...timers.values()].at(-1)?.delay,
+    async tick(elapsed = 0) {
+      now += elapsed;
+      const next = [...timers.values()].at(-1);
       timers.clear();
-      if (callback) await callback();
+      if (next) await next.callback();
     },
   };
 }
@@ -170,4 +177,66 @@ test('the settings checkbox and manual check use local authenticated POST reques
   assert.ok(backend.posts.every(({options}) =>
     options.credentials === 'omit' && options.headers['X-Update-Token'] === 'instance-1'));
   assert.equal(get('auto').checked, false);
+});
+
+test('the panel only claims the latest release after a known current outcome', async () => {
+  const {backend, get, tick} = panel();
+  Object.assign(backend.status, {available: null, checkOutcome: null});
+  await settle();
+  assert.equal(get('checked').dateTime, '2026-12-02T10:03:45Z');
+  assert.match(get('status').textContent, /请重新检查/);
+
+  backend.status.checkOutcome = 'available';
+  await tick();
+  assert.match(get('status').textContent, /请重新检查/);
+
+  backend.status.checkOutcome = 'current';
+  await tick();
+  assert.equal(get('status').textContent, '已是最新正式版。');
+});
+
+test('rate-limit feedback gives the local retry time and unlocks only checking at expiry', async () => {
+  const {backend, get, tick, delay} = panel();
+  const deadline = initialTime + 2500;
+  Object.assign(backend.status, {checkOutcome: 'rate-limited', retryAt: deadline / 1000, phase: 'error'});
+  await settle();
+  assert.equal(get('retry-label').hidden, false);
+  assert.equal(get('retry').hidden, false);
+  assert.equal(get('retry-time').dateTime, new Date(deadline).toISOString());
+  assert.equal(get('retry-time').textContent,
+    new Intl.DateTimeFormat('zh-CN', {dateStyle: 'medium', timeStyle: 'medium'}).format(deadline));
+  assert.match(get('status').textContent, /GitHub 暂时限制/);
+  assert.equal(get('check').disabled, true);
+  assert.equal(get('auto').disabled, false);
+  assert.equal(get('install').disabled, false);
+  assert.equal(get('rollback').disabled, false);
+  get('check').click();
+  assert.equal(backend.posts.length, 0);
+
+  assert.equal(delay(), 2500);
+  await tick(2500);
+  assert.equal(get('check').disabled, false);
+  assert.equal(get('retry').hidden, true);
+  assert.match(get('status').textContent, /上次更新检查遇到 GitHub 限流，现在可以重试/);
+  await get('check').click();
+  assert.equal(backend.posts[0].url, '/updates/check');
+});
+
+test('a new completed check replaces its stale submission error and reports network failure', async () => {
+  const {backend, get, tick} = panel();
+  Object.assign(backend.status, {available: null, checkOutcome: 'network-error', phase: 'error'});
+  await settle();
+  assert.match(get('status').textContent, /检查网络后重试/);
+  assert.equal(get('check').disabled, false);
+
+  backend.postStatus = 409;
+  backend.postBody = {error: '已有更新检查正在进行。'};
+  await get('check').click();
+  assert.equal(get('error').textContent, '已有更新检查正在进行。');
+  assert.equal(get('error').hidden, false);
+
+  Object.assign(backend.status, {lastChecked: '2026-12-02T10:04:02Z', checkOutcome: 'current', phase: 'idle'});
+  await tick();
+  assert.equal(get('status').textContent, '已是最新正式版。');
+  assert.equal(get('error').hidden, true);
 });

@@ -24,7 +24,6 @@ FILES = (
     "overlay/launch.pyw",
     "overlay/logo.png",
     "overlay/monitor_backup.py",
-    "overlay/ota_controller.py",
     "overlay/ota_release.py",
     "overlay/ota_state.py",
     "overlay/start-monitor.vbs",
