@@ -7,12 +7,14 @@ Merges two local data sources into one compact panel:
 Serves a static HTML shell plus /data.json and /analytics.json on 127.0.0.1:8765.
 Run it detached; it keeps itself alive and refreshes the feed on every request.
 """
+import errno
 import json
 import math
 import os
 import re
 import sys
 import threading
+import time
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -763,6 +765,18 @@ def log(msg):
         pass
 
 
+def bind_dashboard(port, handoff):
+    attempts = 13 if handoff else 1
+    for attempt in range(attempts):
+        try:
+            return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        except OSError as error:
+            address_busy = error.errno == errno.EADDRINUSE or getattr(error, "winerror", None) == 10048
+            if attempt + 1 == attempts or not address_busy:
+                raise
+            time.sleep(0.15)
+
+
 def main(updates=None):
     global LOG_PATH, POS_FILE
     port = PORT if updates is None else updates.port
@@ -770,7 +784,7 @@ def main(updates=None):
         LOG_PATH = str(updates.root / "dashboard.log")
         POS_FILE = str(updates.root / "widget-pos.json")
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        server = bind_dashboard(port, updates is not None and updates.handoff)
     except OSError as exc:
         log("bind failed on %d: %s" % (port, exc))
         return 1

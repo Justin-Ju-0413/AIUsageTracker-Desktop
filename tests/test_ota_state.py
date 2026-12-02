@@ -124,7 +124,8 @@ class UpdateStateTests(unittest.TestCase):
         nonce = nonce or secrets.token_urlsafe(32)
         self.identities.append((version, nonce))
         process = ota._launch(self.store, self.store.locate(version), nonce, self.port)
-        self.assertTrue(ota._wait_for_dashboard(process, self.port, version, nonce))
+        self.assertTrue(ota._wait_for_dashboard(process, self.port, version, nonce),
+                        f"Test dashboard {version} did not bind its port (exit={process.poll()})")
         return nonce
 
     def begin(self, version, old_nonce, **kwargs):
@@ -173,6 +174,9 @@ class UpdateStateTests(unittest.TestCase):
         self.assertFalse(ota.recover(self.store, port=self.port))
         self.assertTrue(ota._healthy(self.port, version, wrong_nonce))
         self.assertTrue(ota._stopped(self.port, version, wrong_nonce))
+        # This is an intentionally different fixture process. Wait for its Windows
+        # socket cleanup before starting the authenticated trial on the same port.
+        self.children[-1].wait(timeout=5)
 
         self.start(version, pending["trial_nonce"])
         self.assertTrue(ota.recover(self.store, port=self.port))

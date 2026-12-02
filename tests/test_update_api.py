@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import json
 import sys
@@ -8,11 +9,11 @@ import unittest
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "overlay"))
-from dashboard import Handler
+from dashboard import Handler, bind_dashboard
 from ota_controller import CHECK_INTERVAL, UpdateController
 from ota_release import RUNTIME_REQUIRED, IncompatibleRelease, RateLimited
 
@@ -131,6 +132,19 @@ class UpdateApiTests(unittest.TestCase):
         self.assertTrue(entered.wait(2))
         self.assertEqual(self.post("install", {"version": "v0.2.1"})[0], 409)
         self.controller.prepare.assert_called_once()
+
+
+class DashboardBindingTests(unittest.TestCase):
+    def test_retries_busy_port_only_during_handoff(self):
+        busy = OSError(errno.EADDRINUSE, "Socket is in use")
+        server = object()
+        with patch("dashboard.ThreadingHTTPServer", side_effect=[busy, server]) as bind, patch("dashboard.time.sleep"):
+            self.assertIs(bind_dashboard(12345, handoff=True), server)
+            self.assertEqual(bind.call_count, 2)
+        with patch("dashboard.ThreadingHTTPServer", side_effect=busy) as bind:
+            with self.assertRaises(OSError):
+                bind_dashboard(12345, handoff=False)
+            bind.assert_called_once()
 
 
 if __name__ == "__main__":
