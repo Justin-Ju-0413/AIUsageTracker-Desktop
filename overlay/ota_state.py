@@ -265,7 +265,7 @@ class UpdateStore:
 def dashboard_command(root, runtime, nonce, *, port=8765, handoff=False):
     command = [
         sys.executable, str(runtime / "dashboard.py"), "--managed-root", str(root),
-        "--managed-nonce", nonce, "--managed-port", str(port),
+        f"--managed-nonce={nonce}", "--managed-port", str(port),
     ]
     if handoff:
         command.append("--managed-handoff")
