@@ -7,15 +7,18 @@ Merges two local data sources into one compact panel:
 Serves a static HTML shell plus /data.json and /analytics.json on 127.0.0.1:8765.
 Run it detached; it keeps itself alive and refreshes the feed on every request.
 """
+import errno
 import json
 import math
 import os
 import re
 import sys
 import threading
+import time
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs
 
 ROAMING_DATA = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
@@ -26,6 +29,8 @@ API_URL = "http://localhost:5000/api/usage/grouped"
 HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.html")
 LOGO_PATH = os.path.join(os.path.dirname(HTML_PATH), "logo.png")
 USAGE_CHARTS_PATH = os.path.join(os.path.dirname(HTML_PATH), "usage_charts.js")
+UPDATE_UI_PATH = os.path.join(os.path.dirname(HTML_PATH), "update_ui.js")
+LOG_PATH = os.path.join(os.path.dirname(HTML_PATH), "dashboard.log")
 PORT = 8765
 ANALYTICS_DAYS = 30
 MAX_ANALYTICS_DAYS = 366
@@ -572,8 +577,64 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def update_get(self, path):
+        updates = getattr(self.server, "updates", None)
+        if path == "/updates/status":
+            if updates is None:
+                return self._json({"enabled": False})
+            origin = self.headers.get("Origin")
+            if updates.matches_host(self) and (origin is None or origin == updates.origin):
+                return self._json(updates.status())
+            return self._json({"error": "更新请求来源无效。"}, 403)
+        if path == "/updates/internal/health" and updates is not None:
+            health = updates.health(self)
+            if health is not None:
+                return self._json(health)
+            return self._json({"error": "更新进程身份无效。"}, 403)
+        return self._json({"error": "找不到更新接口。"}, 404)
+
+    def do_POST(self):  # noqa: N802
+        updates = getattr(self.server, "updates", None)
+        path = self.path
+        if updates is None or not path.startswith("/updates/"):
+            return self._json({"error": "找不到更新接口。"}, 404)
+        if path == "/updates/internal/stop":
+            if not updates.internal_allowed(self):
+                return self._json({"error": "更新进程身份无效。"}, 403)
+            self._json({"ok": True}, 202)
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
+        if not updates.action_allowed(self):
+            return self._json({"error": "更新请求来源无效。"}, 403)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if (not 1 <= length <= 1024 or self.headers.get("Transfer-Encoding") or
+                    self.headers.get_content_type() != "application/json"):
+                raise ValueError
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict):
+                raise ValueError
+        except (UnicodeError, ValueError):
+            return self._json({"error": "更新请求格式无效。"}, 400)
+
+        if path == "/updates/check" and not payload:
+            accepted = updates.check()
+        elif path == "/updates/settings" and payload.keys() == {"autoCheck"} and type(payload["autoCheck"]) is bool:
+            accepted = updates.set_auto_check(payload["autoCheck"])
+        elif path == "/updates/install" and payload.keys() == {"version"} and isinstance(payload["version"], str):
+            accepted = updates.apply(payload["version"])
+        elif path == "/updates/rollback" and not payload:
+            accepted = updates.apply(rollback=True)
+        else:
+            return self._json({"error": "更新请求格式无效。"}, 400)
+        if accepted:
+            return self._json({"ok": True}, 202)
+        return self._json({"error": "当前无法执行此操作，请稍后重试。"}, 409)
+
     def do_GET(self):  # noqa: N802
         path, _, query = self.path.partition("?")
+        if path.startswith("/updates/"):
+            return self.update_get(path)
         if not self.window_controls and path in {"/move", "/pin", "/close"}:
             return self._json({"error": "此会话未启用桌面窗口操作"}, status=403)
 
@@ -626,6 +687,7 @@ class Handler(BaseHTTPRequestHandler):
         asset_path, content_type = {
             "/logo.png": (LOGO_PATH, "image/png"),
             "/usage_charts.js": (USAGE_CHARTS_PATH, "application/javascript; charset=utf-8"),
+            "/update_ui.js": (UPDATE_UI_PATH, "application/javascript; charset=utf-8"),
         }.get(path, (HTML_PATH, "text/html; charset=utf-8"))
         try:
             with open(asset_path, "rb") as f:
@@ -697,20 +759,37 @@ def guard_collector_window():
 def log(msg):
     """pythonw has no stdout, so write diagnostics to a file instead."""
     try:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.log")
-        with open(path, "a", encoding="utf-8") as f:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write("%s  %s\n" % (datetime.now().strftime("%m-%d %H:%M:%S"), msg))
     except Exception:
         pass
 
 
-def main():
+def bind_dashboard(port, handoff):
+    attempts = 13 if handoff else 1
+    for attempt in range(attempts):
+        try:
+            return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        except OSError as error:
+            address_busy = error.errno == errno.EADDRINUSE or getattr(error, "winerror", None) == 10048
+            if attempt + 1 == attempts or not address_busy:
+                raise
+            time.sleep(0.15)
+
+
+def main(updates=None):
+    global LOG_PATH, POS_FILE
+    port = PORT if updates is None else updates.port
+    if updates is not None:
+        LOG_PATH = str(updates.root / "dashboard.log")
+        POS_FILE = str(updates.root / "widget-pos.json")
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+        server = bind_dashboard(port, updates is not None and updates.handoff)
     except OSError as exc:
-        log("bind failed on %d: %s" % (PORT, exc))
+        log("bind failed on %d: %s" % (port, exc))
         return 1
     with server:
+        server.updates = updates
         checker = None
         executable = os.environ.get("AI_USAGE_TRACKER_CCUSAGE")
         timezone_name = os.environ.get("AI_USAGE_TRACKER_CODEX_TIMEZONE")
@@ -721,17 +800,46 @@ def main():
             server.codex_checker = checker
             checker.start()
 
-        log("dashboard listening on http://127.0.0.1:%d" % PORT)
-        threading.Thread(target=guard_collector_window, daemon=True).start()
+        log("dashboard listening on http://127.0.0.1:%d" % port)
+        if updates is None or not updates.handoff:
+            threading.Thread(target=guard_collector_window, daemon=True).start()
+        if updates is not None:
+            updates.start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            server.server_close()
+            if updates is not None:
+                updates.stop()
             if checker is not None:
                 checker.stop()
     return 0
 
 
+def managed_dashboard():
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--managed-root", required=True, type=Path)
+    parser.add_argument("--managed-nonce", required=True)
+    parser.add_argument("--managed-port", type=int, default=PORT)
+    parser.add_argument("--managed-handoff", action="store_true")
+    args = parser.parse_args()
+    root = args.managed_root.resolve()
+    runtime = Path(__file__).resolve().parent
+    if (not (root / "ota_manifest.json").is_file() or
+            not (runtime == root or runtime.is_relative_to(root / ".updates")) or
+            not re.fullmatch(r"[A-Za-z0-9_-]{24,128}", args.managed_nonce) or not 1 <= args.managed_port <= 65535):
+        parser.error("Invalid managed dashboard context")
+    sys.path.insert(1, str(root))
+    from ota_controller import UpdateController
+    from ota_release import verify_runtime
+
+    version = verify_runtime(runtime)["version"]
+    return UpdateController(root, version, args.managed_nonce, args.managed_port, handoff=args.managed_handoff)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(managed_dashboard() if sys.argv[1:] else None))

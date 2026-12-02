@@ -34,9 +34,10 @@ button {background:transparent;border:0}
 h1,h2,p {margin:0}
 h1 {display:flex;align-items:center;gap:6px;font:600 17px/1.2 var(--serif);white-space:nowrap}
 .brand-mark {width:22px;height:22px;flex:none}
-.actions {margin-left:auto;gap:4px}
-#stamp {font-size:10.5px;color:var(--soft);font-variant-numeric:tabular-nums}
+.actions {margin-left:auto;gap:4px;min-width:0}
+#stamp {font-size:10.5px;color:var(--soft);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .control {border:1px solid var(--rule);border-radius:5px;padding:2px 7px;height:25px;font-size:11px;background:var(--paper)}
+.actions .control {flex:none}
 .control:hover,.more:hover,.back:hover {background:var(--wash)}
 .control.on {background:#f2dfd2;color:var(--clay);border-color:#c9a28c}
 #refresh {width:26px;font:18px/1 Arial,sans-serif;padding:0}
@@ -117,6 +118,25 @@ button.pie-key:hover {background:var(--wash)}
 .details {background:var(--wash);padding:6px 8px;color:var(--soft);font-size:11px}
 .details .line {align-items:baseline;gap:12px;overflow-wrap:anywhere}
 .details .num {text-align:right;overflow-wrap:anywhere}
+.update-dialog {width:min(400px,calc(100% - 24px));max-height:calc(100% - 24px);color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:8px;padding:15px}
+.update-dialog::backdrop {background:#302b2666}
+.update-dialog .section-head {display:flex;justify-content:space-between;align-items:center;gap:8px}
+.update-dialog form {margin:0}
+.update-facts {display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:0 0 9px;font-size:12px}
+.update-facts dt {color:var(--soft)}
+.update-facts dd {margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.update-settings,.update-actions {display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:9px}
+.update-settings {justify-content:space-between}
+.update-settings label {display:flex;align-items:center;gap:4px;font-size:12px}
+.update-settings input {accent-color:var(--clay)}
+.update-dialog .control {height:auto;min-height:27px;white-space:normal}
+.update-dialog .control:disabled {opacity:.52}
+.update-dialog .primary-action {background:var(--clay);color:#fffaf2;border-color:var(--clay)}
+.update-notes,.update-confirmation {margin-top:10px;padding:8px;border:1px solid var(--rule);border-radius:5px}
+.update-notes summary {cursor:pointer;font-size:12px;font-weight:650}
+.update-notes p {white-space:pre-wrap;overflow-wrap:anywhere;max-height:130px;overflow:auto;font-size:12px;margin-top:4px}
+.update-dialog a {color:var(--clay)}
+.update-error {overflow-wrap:anywhere;color:var(--danger)}
 @media(max-width:375px){
   main{padding-inline:11px}.grab{padding-inline:10px}
   .dates button{padding-inline:6px}#source-filter{max-width:40%}
@@ -129,6 +149,7 @@ button.pie-key:hover {background:var(--wash)}
   <h1><img class="brand-mark" src="/logo.png" width="22" height="22" alt="" onerror="this.hidden = true">AI 用量</h1>
   <div class="actions"><span id="stamp" title="面板正在读取用量">读取中</span>
     <button class="control" id="refresh" title="立即刷新" aria-label="立即刷新">↻</button>
+    <button class="control" id="update-entry" aria-haspopup="dialog" aria-controls="update-dialog" aria-expanded="false" hidden>更新</button>
     <button class="control" id="btn-pin" title="切换置顶" aria-pressed="false" hidden>置顶</button>
     <button class="control" id="btn-close" title="关闭挂件" aria-label="关闭挂件" hidden>×</button>
   </div>
@@ -196,7 +217,41 @@ button.pie-key:hover {background:var(--wash)}
     <button class="more" id="more" aria-controls="details-list" aria-expanded="false" hidden></button>
   </section>
 </main>
+<dialog class="update-dialog" id="update-dialog" aria-labelledby="update-title">
+  <header class="section-head">
+    <h2 id="update-title">软件更新</h2>
+    <form method="dialog"><button class="control" aria-label="关闭软件更新">关闭</button></form>
+  </header>
+  <dl class="update-facts">
+    <dt>当前版本</dt><dd id="update-installed">—</dd>
+    <dt>可用版本</dt><dd id="update-available">—</dd>
+    <dt>上次检查</dt><dd><time id="update-checked">—</time></dd>
+  </dl>
+  <p class="minor" id="update-status" role="status" aria-live="polite" tabindex="-1"></p>
+  <p class="notice update-error" id="update-error" role="alert" hidden></p>
+  <div class="update-settings">
+    <label><input id="update-auto" type="checkbox">自动检查更新</label>
+    <button class="control" id="update-check" type="button">检查更新</button>
+  </div>
+  <details class="update-notes" id="update-notes-box" hidden>
+    <summary>发布说明</summary>
+    <p id="update-notes"></p>
+  </details>
+  <div class="update-actions">
+    <button class="control primary-action" id="update-install" type="button" hidden>更新并重启面板</button>
+    <button class="control" id="update-rollback" type="button" hidden>回退到上一版</button>
+    <a id="update-release" class="minor" target="_blank" rel="noopener noreferrer" hidden>查看正式版本</a>
+  </div>
+  <section class="update-confirmation" id="update-confirmation" aria-labelledby="update-confirm-text" hidden>
+    <p id="update-confirm-text"></p>
+    <div class="update-actions">
+      <button class="control primary-action" id="update-confirm" type="button"></button>
+      <button class="control" id="update-cancel" type="button">取消</button>
+    </div>
+  </section>
+</dialog>
 <script src="/usage_charts.js"></script>
+<script src="/update_ui.js" defer></script>
 <script>
 
 'use strict';

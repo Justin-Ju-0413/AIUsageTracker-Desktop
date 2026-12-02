@@ -53,10 +53,11 @@ $portable = $monitorExe.Directory.Parent.FullName
 $sourceRoot = Split-Path -Parent $PSScriptRoot
 $packageDir = Join-Path $work 'package'
 $python = Get-Command python -CommandType Application | Select-Object -First 1 -ExpandProperty Source
-& $python (Join-Path $sourceRoot 'tools/package_release.py') --version v0.1.0 --output-dir $packageDir | Out-Null
+$version = (Get-Content -LiteralPath (Join-Path $sourceRoot 'VERSION') -Raw).Trim()
+& $python (Join-Path $sourceRoot 'tools/package_release.py') --output-dir $packageDir | Out-Null
 if ($LASTEXITCODE) { throw 'Could not build the portable overlay.' }
 $overlayDir = Join-Path $work 'overlay-release'
-Expand-Archive -LiteralPath (Join-Path $packageDir 'AIUsageTracker-Desktop-v0.1.0-windows-x64-overlay.zip') -DestinationPath $overlayDir
+Expand-Archive -LiteralPath (Join-Path $packageDir "AIUsageTracker-Desktop-$version-windows-x64-overlay.zip") -DestinationPath $overlayDir
 Get-ChildItem -LiteralPath (Join-Path $overlayDir 'overlay') -File |
     ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $portable }
 
@@ -154,7 +155,11 @@ try {
     & $python -B $archiveSmoke verify $database $archiveFixture
     if ($LASTEXITCODE) { throw 'Monitor compaction did not preserve the native quota archive fixture.' }
 
-    $dashboard = Start-SmokeChild $python $portable @('-B', 'dashboard.py') @{ AI_USAGE_TRACKER_HISTORY = $history }
+    $updatePath = Join-Path $portable '.updates'
+    New-Item -Path $updatePath -ItemType Directory | Out-Null
+    '{"autoCheck":false}' | Set-Content -LiteralPath (Join-Path $updatePath 'preferences.json') -Encoding utf8
+    $nonce = [guid]::NewGuid().ToString('N')
+    $dashboard = Start-SmokeChild $python $portable @('-B', 'dashboard.py', '--managed-root', $portable, '--managed-nonce', $nonce) @{ AI_USAGE_TRACKER_HISTORY = $history }
     $page = Wait-SmokeEndpoint $dashboard 8765 '/' 'Packaged dashboard'
     if ($page -notmatch 'id="kpi-today"' -or $page -notmatch 'src="/logo.png"') {
         throw 'The bundled HTML did not serve the dashboard and its branding.'
@@ -176,6 +181,10 @@ try {
     $chartScript = Wait-SmokeEndpoint $dashboard 8765 '/usage_charts.js' 'Packaged charts script'
     if ($chartScript -notmatch 'UsageCharts') {
         throw 'The packaged dashboard did not serve its chart code.'
+    }
+    $updates = Wait-SmokeEndpoint $dashboard 8765 '/updates/status' 'Packaged update status' | ConvertFrom-Json -AsHashtable
+    if (!$updates.enabled -or $updates.current -ne $version -or $updates.autoCheck) {
+        throw 'The packaged dashboard did not expose its managed version and preferences.'
     }
     $data = Wait-SmokeEndpoint $dashboard 8765 '/data.json' 'Packaged dashboard data' | ConvertFrom-Json -AsHashtable
     if (-not $data.Contains('quota_error') -or $data.quota_error -or $data.quotas.Count -ne $grouped.providers.Count) {

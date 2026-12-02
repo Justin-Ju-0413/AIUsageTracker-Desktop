@@ -16,6 +16,7 @@ __pycache__/
 # Files created by or bundled with the Windows installation
 edge-profile/
 webview-data/
+.updates/
 backup-before-*/
 *.bak-*
 tracker.zip
