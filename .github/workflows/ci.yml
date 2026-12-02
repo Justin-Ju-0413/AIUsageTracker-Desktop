@@ -37,20 +37,23 @@ jobs:
           if (-not $script.Success) { throw 'Dashboard script was not found' }
           $script.Groups[1].Value | node --check -
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Test calendar and chart calculations
-        run: node --test tests/test_usage_charts.js
+      - name: Test charts and update controls
+        run: node --test tests/test_usage_charts.js tests/test_update_ui.js
       - name: Check release archive reproducibility
+        id: overlay
         run: |
           $first = Join-Path $env:RUNNER_TEMP 'overlay-a'
           $second = Join-Path $env:RUNNER_TEMP 'overlay-b'
-          python tools/package_release.py --version v0.1.0 --output-dir $first
+          python tools/package_release.py --output-dir $first
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python tools/package_release.py --version v0.1.0 --output-dir $second
+          python tools/package_release.py --output-dir $second
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $archive = 'AIUsageTracker-Desktop-v0.1.0-windows-x64-overlay.zip'
+          $version = (Get-Content -Raw -LiteralPath 'VERSION').Trim()
+          $archive = "AIUsageTracker-Desktop-$version-windows-x64-overlay.zip"
           $firstHash = (Get-FileHash -Algorithm SHA256 (Join-Path $first $archive)).Hash
           $secondHash = (Get-FileHash -Algorithm SHA256 (Join-Path $second $archive)).Hash
           if ($firstHash -ne $secondHash) { throw 'Release archive is not reproducible' }
+          "archive=$archive" >> $env:GITHUB_OUTPUT
       - name: Upload Windows acceptance candidate
         if: matrix.python-version == '3.13'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -58,8 +61,8 @@ jobs:
           name: windows-x64-overlay-candidate
           if-no-files-found: error
           path: |
-            ${{ runner.temp }}/overlay-a/AIUsageTracker-Desktop-v0.1.0-windows-x64-overlay.zip
-            ${{ runner.temp }}/overlay-a/AIUsageTracker-Desktop-v0.1.0-windows-x64-overlay.zip.sha256
+            ${{ runner.temp }}/overlay-a/${{ steps.overlay.outputs.archive }}
+            ${{ runner.temp }}/overlay-a/${{ steps.overlay.outputs.archive }}.sha256
 
   monitor-cold-start:
     name: Monitor and dashboard cold start

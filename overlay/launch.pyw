@@ -9,6 +9,7 @@ Starts, fully detached from any calling shell:
 Proxy env vars are stripped so Codex queries use the system proxy setting.
 """
 import os
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -270,23 +271,42 @@ def window_exists(prefix, timeout=0.0):
         time.sleep(0.5)
 
 
-def start_panel(base):
-    """Dashboard service + a frameless panel window."""
+def start_dashboard(base):
     if not os.path.isfile(DASHBOARD):
         print("MISSING:", DASHBOARD)
+        return False
+
+    command = [PYTHONW, DASHBOARD]
+    root = Path(APP)
+    if sys.platform == "win32" and (root / "ota_manifest.json").is_file():
+        from ota_state import UpdateStore, dashboard_command, recover
+
+        try:
+            store = UpdateStore(root)
+            if not recover(store):
+                return False
+            command = dashboard_command(root, store.runtime(), secrets.token_urlsafe(32))
+        except (ValueError, OSError, RuntimeError) as error:
+            log_launcher(f"Dashboard update startup: {error}")
+
+    if port_open(8765):
+        print("dashboard already serving on 8765 - reusing it")
+        return True
+    if not os.path.isfile(command[0]):
+        print("MISSING:", command[0])
+        return False
+    print("dashboard pid=", spawn(command[0], APP, base, command[1:]).pid)
+    time.sleep(3)
+    return True
+
+
+def start_panel(base):
+    """Dashboard service + a frameless panel window."""
+    if not start_dashboard(base):
         return
-    # Re-opening the panel from the desktop shortcut must not stack a second
-    # dashboard (the port is already taken) or a second window.
     if window_exists("AI 用量", timeout=0):
         print("panel already open - nothing to do")
         return
-    if port_open(8765):
-        print("dashboard already serving on 8765 - reusing it")
-    elif os.path.isfile(PYTHONW):
-        print("dashboard pid=", spawn(PYTHONW, APP, base, [DASHBOARD]).pid)
-        time.sleep(3)
-    else:
-        print("MISSING:", PYTHONW)
 
     # 1) pywebview host: a window with no non-client area at all, so the panel
     #    starts at pixel 0 (the Edge --app window always kept a caption strip
@@ -343,14 +363,17 @@ def monitor_database():
     return Path(local_data.value) / "AIUsageTracker" / "usage.db"
 
 
-def log_monitor_archive_error(error):
-    message = f"Monitor quota archive: {error}"
+def log_launcher(message):
     print(message)
     try:
         with (Path(APP) / "dashboard.log").open("a", encoding="utf-8") as log:
             log.write(f"{time.strftime('%m-%d %H:%M:%S')}  {message}\n")
     except OSError:
         pass
+
+
+def log_monitor_archive_error(error):
+    log_launcher(f"Monitor quota archive: {error}")
 
 
 def wait_for_monitor_archive(database, process):
