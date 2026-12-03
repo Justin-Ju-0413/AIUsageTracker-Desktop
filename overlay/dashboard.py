@@ -7,22 +7,29 @@ Merges two local data sources into one compact panel:
 Serves a static HTML shell plus /data.json and /analytics.json on 127.0.0.1:8765.
 Run it detached; it keeps itself alive and refreshes the feed on every request.
 """
+import base64
 import errno
+import hashlib
 import hmac
 import json
 import math
 import os
 import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+import webbrowser
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
+from uuid import UUID, uuid4
 
 ROAMING_DATA = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
 HISTORY = os.environ.get("AI_USAGE_TRACKER_HISTORY") or os.path.join(
@@ -596,9 +603,107 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "更新进程身份无效。"}, 403)
         return self._json({"error": "找不到更新接口。"}, 404)
 
+    def action_payload(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if (not 1 <= length <= 1024 or self.headers.get("Transfer-Encoding") or
+                self.headers.get_content_type() != "application/json"):
+            raise ValueError
+        payload = json.loads(self.rfile.read(length))
+        if not isinstance(payload, dict):
+            raise ValueError
+        return payload
+
+    def sync_redirect(self, location, cookie):
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Set-Cookie", cookie + "; Path=/sync/auth/callback; HttpOnly; SameSite=Lax")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def sync_get(self, path, query):
+        sync = getattr(self.server, "sync", None)
+        if sync is None and path == "/sync/status":
+            return self._json({"configured": False})
+        if sync is None or not sync.allowed(self):
+            return self._json({"error": "同步请求来源无效。"}, 403)
+        try:
+            if path == "/sync/status" and query in ("", "preview=1"):
+                return self._json(sync.status(preview=bool(query)))
+            if path == "/sync/analytics":
+                params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=3)
+                if any(len(values) != 1 for values in params.values()):
+                    raise ValueError
+                device = params.pop("device", ["all"])[0]
+                if device != "all":
+                    sync_id(device)
+                span = analytics_range(urlencode({key: values[0] for key, values in params.items()}), date.today())
+                result = sync.analytics(span, device)
+                return self._json(result) if result is not None else self._json({"pending": True}, 202)
+            if path == "/sync/auth/start":
+                tickets = parse_qs(query, strict_parsing=True, max_num_fields=1).get("ticket", [])
+                if len(tickets) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{43}", tickets[0]):
+                    raise ValueError
+                result = sync.authorize(tickets[0])
+                if result:
+                    url, cookie = result
+                    return self.sync_redirect(url, "usage_sync=" + cookie + "; Max-Age=300")
+                return self._json({"error": "登录已过期，请从面板重新开始。"}, 403)
+            if path == sync.callback_path:
+                cookies = SimpleCookie()
+                cookies.load(self.headers.get("Cookie", ""))
+                state = cookies.get("usage_sync")
+                values = parse_qs(query, max_num_fields=8).get("code", [])
+                if state and re.fullmatch(r"[A-Za-z0-9_-]{43}", state.value):
+                    sync.complete_login(values[0] if len(values) == 1 else "", state.value)
+                return self.sync_redirect("/sync/auth/done", "usage_sync=; Max-Age=0")
+            if path == "/sync/auth/done":
+                body = "请返回 AI 用量面板查看登录结果。".encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+        except (CookieError, UnicodeError, ValueError):
+            return self._json({"error": "同步请求格式无效。"}, 400)
+        except (OSError, sqlite3.Error):
+            return self._json({"error": "暂时无法读取本机同步状态。"}, 503)
+        return self._json({"error": "找不到同步接口。"}, 404)
+
+    def sync_post(self, path):
+        sync = getattr(self.server, "sync", None)
+        if sync is None or not sync.allowed(self, write=True):
+            return self._json({"error": "同步请求来源无效。"}, 403)
+        try:
+            payload = self.action_payload()
+            if path == "/sync/login" and not payload:
+                accepted = sync.login()
+            elif path == "/sync/enable" and payload.keys() == {"label"}:
+                accepted = sync.enable(payload["label"])
+            elif path == "/sync/now" and not payload:
+                accepted = sync.request_sync()
+            elif path == "/sync/logout" and not payload:
+                accepted = sync.logout()
+            else:
+                raise ValueError
+        except (UnicodeError, ValueError):
+            return self._json({"error": "同步请求格式无效。"}, 400)
+        except (OSError, sqlite3.Error):
+            return self._json({"error": "暂时无法保存本机同步状态。"}, 503)
+        if accepted:
+            return self._json({"ok": True}, 202)
+        return self._json({"error": "当前无法执行同步操作。"}, 409)
+
     def do_POST(self):  # noqa: N802
         updates = getattr(self.server, "updates", None)
         path = self.path
+        if path.startswith("/sync/"):
+            return self.sync_post(path)
         if updates is None or not path.startswith("/updates/"):
             return self._json({"error": "找不到更新接口。"}, 404)
         if path == "/updates/internal/stop":
@@ -610,13 +715,7 @@ class Handler(BaseHTTPRequestHandler):
         if not updates.action_allowed(self):
             return self._json({"error": "更新请求来源无效。"}, 403)
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if (not 1 <= length <= 1024 or self.headers.get("Transfer-Encoding") or
-                    self.headers.get_content_type() != "application/json"):
-                raise ValueError
-            payload = json.loads(self.rfile.read(length))
-            if not isinstance(payload, dict):
-                raise ValueError
+            payload = self.action_payload()
         except (UnicodeError, ValueError):
             return self._json({"error": "更新请求格式无效。"}, 400)
 
@@ -638,6 +737,8 @@ class Handler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path.startswith("/updates/"):
             return self.update_get(path)
+        if path.startswith("/sync/"):
+            return self.sync_get(path, query)
         if not self.window_controls and path in {"/move", "/pin", "/close"}:
             return self._json({"error": "此会话未启用桌面窗口操作"}, status=403)
 
@@ -793,6 +894,8 @@ def main(updates=None):
         return 1
     with server:
         server.updates = updates
+        sync = SyncController.configured(updates.origin) if updates is not None else None
+        server.sync = sync
         checker = None
         executable = os.environ.get("AI_USAGE_TRACKER_CCUSAGE")
         timezone_name = os.environ.get("AI_USAGE_TRACKER_CODEX_TIMEZONE")
@@ -808,6 +911,8 @@ def main(updates=None):
             threading.Thread(target=guard_collector_window, daemon=True).start()
         if updates is not None:
             updates.start()
+        if sync is not None:
+            sync.start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -816,6 +921,8 @@ def main(updates=None):
             server.server_close()
             if updates is not None:
                 updates.stop()
+            if sync is not None:
+                sync.stop()
             if checker is not None:
                 checker.stop()
     return 0
@@ -1203,6 +1310,671 @@ def managed_dashboard():
 
     version = verify_runtime(runtime)["version"]
     return UpdateController(root, version, args.managed_nonce, args.managed_port, handoff=args.managed_handoff)
+
+
+SYNC_INTERVAL = 300
+SYNC_BATCH_BYTES = 256 * 1024
+SYNC_PAGE_SIZE = 16
+SYNC_TOKEN_MAX = (1 << 53) - 1
+SYNC_PROJECT_URL = "https://qzaaewmirvfhspapaqou.supabase.co"
+SYNC_PUBLISHABLE_KEY = "sb_publishable_3szZeApogMx-PaO0PwHgkg_01QADMah"
+
+
+def sync_json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def sync_id(value):
+    if not isinstance(value, str) or str(UUID(value)) != value:
+        raise ValueError("Invalid sync identifier")
+    return value
+
+
+def sync_count(value):
+    number = usage_number(value)
+    if number is None or not 0 <= number <= SYNC_TOKEN_MAX or number != int(number):
+        return None
+    return int(number)
+
+
+def sync_snapshots(history):
+    days = history_days(history)
+    today = date.today()
+    snapshots = {}
+    for day, sources in days.items():
+        try:
+            if parse_iso_day(day) > today:
+                continue
+            rows = []
+            for item in analytics_day_rows(sources):
+                source, model, tokens = item["source_id"], item["model"], sync_count(item["tokens"])
+                if (tokens is None or not 1 <= len(source) <= 100 or not 1 <= len(model) <= 200
+                        or any(ord(char) < 32 for char in source + model)):
+                    raise ValueError("Invalid sync measurement")
+                rows.append({"source_id": source, "model": model, "tokens": tokens,
+                             "input": sync_count(item["input"]), "output": sync_count(item["output"])})
+            if rows:
+                snapshots[day] = sorted(rows, key=lambda row: (row["source_id"], row["model"]))
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            # A partial or malformed collector day must never replace a saved day.
+            continue
+    return snapshots
+
+
+def sync_analytics(records, span, devices, device, received_at):
+    days = {}
+    for _, day, rows in records:
+        combined = days.setdefault(day, {})
+        for row in rows:
+            models = combined.setdefault(row["source_id"], {})
+            existing = models.get(row["model"])
+            if existing is None:
+                models[row["model"]] = {key: row[key] for key in ("tokens", "input", "output")}
+                continue
+            existing["tokens"] += row["tokens"]
+            for key in ("input", "output"):
+                if existing[key] is None or row[key] is None:
+                    existing[key] = None
+                else:
+                    existing[key] += row[key]
+    now = datetime.now()
+    result = build_analytics_payload({"days": days}, now, date_range=span)
+    first_days = [item["first_day"] for item in devices
+                  if item["first_day"] and (device == "all" or device == item["device_id"])]
+    result.update(history_start=min(first_days, default=None),
+                  history_updated_at=received_at, codex_check=None)
+    return result
+
+
+def protect_sync_bytes(data, encrypt):
+    """Use user-scoped Windows DPAPI, without prompting on a background thread."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
+
+    crypt = ctypes.WinDLL("crypt32", use_last_error=True)
+    fn = crypt.CryptProtectData if encrypt else crypt.CryptUnprotectData
+    fn.argtypes = [ctypes.POINTER(Blob), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                   ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(Blob)]
+    fn.restype = wintypes.BOOL
+    free = ctypes.WinDLL("kernel32").LocalFree
+    free.argtypes = [ctypes.c_void_p]
+    free.restype = ctypes.c_void_p
+    buffer = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
+    source, output = Blob(len(data), buffer), Blob()
+    if not fn(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(output)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return ctypes.string_at(output.data, output.size)
+    finally:
+        free(output.data)
+
+
+class SyncStore:
+    def __init__(self, path, protect=protect_sync_bytes):
+        self.path = path
+        self.protect = protect
+        with self.connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS uploaded (
+                    owner TEXT NOT NULL, day TEXT NOT NULL, revision INTEGER NOT NULL,
+                    accepted TEXT, conflict TEXT, PRIMARY KEY (owner, day)
+                );
+                CREATE TABLE IF NOT EXISTS cloud_days (
+                    owner TEXT NOT NULL, day TEXT NOT NULL, device TEXT NOT NULL,
+                    rows TEXT NOT NULL, PRIMARY KEY (owner, day, device)
+                );
+                CREATE TABLE IF NOT EXISTS coverage (
+                    owner TEXT NOT NULL, day TEXT NOT NULL, received TEXT NOT NULL,
+                    PRIMARY KEY (owner, day)
+                );
+            """)
+            db.execute("INSERT OR IGNORE INTO settings VALUES ('device', ?)", (str(uuid4()),))
+
+    @contextmanager
+    def connect(self):
+        with closing(sqlite3.connect(self.path, timeout=3)) as db, db:
+            yield db
+
+    @staticmethod
+    def read(db, key):
+        row = db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    @staticmethod
+    def write(db, key, value):
+        db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, value))
+
+    def session(self):
+        with self.connect() as db:
+            encoded = self.read(db, "session")
+        if not encoded:
+            return None, False
+        saved = json.loads(self.protect(base64.b64decode(encoded, validate=True), False))
+        return saved["session"], saved["enabled"] is True
+
+    def save_session(self, session, enabled):
+        payload = sync_json({"session": session, "enabled": enabled}).encode("utf-8")
+        encoded = base64.b64encode(self.protect(payload, True)).decode("ascii")
+        with self.connect() as db:
+            self.write(db, "session", encoded)
+
+    def identity(self):
+        with self.connect() as db:
+            device = sync_id(self.read(db, "device"))
+            return device, self.read(db, "label") or f"Windows {device[:4]}"
+
+    def set_label(self, label):
+        with self.connect() as db:
+            self.write(db, "label", label)
+
+    def clear_session(self, owner):
+        with self.connect() as db:
+            db.execute("DELETE FROM settings WHERE key IN ('session', ?)", (f"catalog:{owner}",))
+            db.execute("DELETE FROM cloud_days WHERE owner = ?", (owner,))
+            db.execute("DELETE FROM coverage WHERE owner = ?", (owner,))
+
+    def uploads(self, owner):
+        with self.connect() as db:
+            return {day: (rev, accepted, conflict) for day, rev, accepted, conflict in db.execute(
+                "SELECT day, revision, accepted, conflict FROM uploaded WHERE owner = ?", (owner,)
+            )}
+
+    def record_uploads(self, owner, received):
+        with self.connect() as db:
+            db.executemany("INSERT OR REPLACE INTO uploaded VALUES (?, ?, ?, ?, ?)",
+                           ((owner, *row) for row in received))
+
+    def catalog(self, owner):
+        with self.connect() as db:
+            devices = json.loads(self.read(db, f"catalog:{owner}") or "[]")
+            received = db.execute("SELECT max(received) FROM coverage WHERE owner = ?", (owner,)).fetchone()[0]
+            return devices, received
+
+    def apply_range(self, owner, span, devices, entries, received):
+        start, end = span
+        with self.connect() as db:
+            db.execute("DELETE FROM cloud_days WHERE owner = ? AND day BETWEEN ? AND ?",
+                       (owner, start.isoformat(), end.isoformat()))
+            db.executemany("INSERT INTO cloud_days VALUES (?, ?, ?, ?)",
+                           ((owner, row["day"], row["device_id"], sync_json(row["rows"])) for row in entries))
+            db.executemany("INSERT OR REPLACE INTO coverage VALUES (?, ?, ?)",
+                           ((owner, (start + timedelta(days=offset)).isoformat(), received)
+                            for offset in range((end - start).days + 1)))
+            self.write(db, f"catalog:{owner}", sync_json(devices))
+
+    def read_range(self, owner, span, device):
+        start, end = span
+        args = (owner, start.isoformat(), end.isoformat())
+        with self.connect() as db:
+            db.execute("BEGIN")
+            count, received = db.execute(
+                "SELECT count(*), min(received) FROM coverage WHERE owner = ? AND day BETWEEN ? AND ?", args
+            ).fetchone()
+            if count != (end - start).days + 1:
+                return None
+            query = "SELECT device, day, rows FROM cloud_days WHERE owner = ? AND day BETWEEN ? AND ?"
+            records = db.execute(query, args) if device == "all" else db.execute(
+                query + " AND device = ?", (*args, device)
+            )
+            decoded = [(device_id, day, json.loads(rows)) for device_id, day, rows in records]
+            devices = json.loads(self.read(db, f"catalog:{owner}") or "[]")
+            return decoded, devices, received
+
+
+class SyncRequestError(RuntimeError):
+    def __init__(self, status=None, retry_after=0):
+        super().__init__("Cloud sync request failed")
+        self.status = status
+        self.retry_after = retry_after
+
+
+class SyncNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+class SyncCloud:
+    def __init__(self, url, key, opener=None):
+        if (not isinstance(url, str) or not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", url)
+                or not isinstance(key, str) or not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]{12,160}", key)):
+            raise ValueError("Invalid cloud project configuration")
+        self.url = url
+        self.key = key
+        self.opener = opener or urllib.request.build_opener(SyncNoRedirect())
+
+    def authorization_url(self, callback, challenge):
+        return f"{self.url}/auth/v1/authorize?" + urlencode({
+            "provider": "github", "redirect_to": callback, "code_challenge": challenge,
+            "code_challenge_method": "s256", "scopes": "user:email",
+        })
+
+    def exchange(self, code, verifier):
+        return self._request("/auth/v1/token?grant_type=pkce", {"auth_code": code, "code_verifier": verifier})
+
+    def refresh(self, refresh_token):
+        return self._request("/auth/v1/token?grant_type=refresh_token", {"refresh_token": refresh_token})
+
+    def logout(self, access_token):
+        self._request("/auth/v1/logout?scope=local", {}, access_token)
+
+    def rpc(self, name, body, access_token):
+        return self._request("/rest/v1/rpc/" + name, body, access_token)
+
+    def _request(self, path, body, access_token=None):
+        from urllib.error import HTTPError
+        from http.client import HTTPException
+
+        headers = {"apikey": self.key, "Content-Type": "application/json", "Accept": "application/json"}
+        if access_token:
+            headers["Authorization"] = "Bearer " + access_token
+        request = urllib.request.Request(self.url + path, sync_json(body).encode("utf-8"), headers=headers)
+        try:
+            with self.opener.open(request, timeout=8) as response:
+                limit = 8 * 1024 * 1024
+                data = response.read(limit + 1)
+                if len(data) > limit:
+                    raise SyncRequestError()
+                return json.loads(data) if data else None
+        except HTTPError as error:
+            with error:
+                retry = error.headers.get("Retry-After", "")
+                raise SyncRequestError(error.code, int(retry) if re.fullmatch(r"[0-9]{1,8}", retry) else 0) from None
+        except (OSError, HTTPException, ValueError, RecursionError):
+            raise SyncRequestError() from None
+
+
+class SyncController:
+    callback_path = "/sync/auth/callback"
+
+    def __init__(self, store, cloud, origin, load_history=read_history, open_browser=webbrowser.open):
+        self.store, self.cloud, self.origin = store, cloud, origin
+        self.load_history, self.open_browser = load_history, open_browser
+        self.token = secrets.token_hex(32)
+        self.lock = threading.RLock()
+        self.wake = threading.Event()
+        self.closed = threading.Event()
+        self.pending = None
+        self.registered = None
+        self.range = None
+        self.error = ""
+        self.phase = "idle"
+        self.retry_at = 0
+        self.failures = 0
+        self.session, self.enabled = None, False
+        try:
+            self.session, self.enabled = self.store.session()
+            if self.session:
+                sync_id(self.session["owner"])
+            else:
+                self.enabled = False
+        except (KeyError, OSError, TypeError, ValueError):
+            self.session, self.enabled = None, False
+            self.error = "本机登录状态无法读取，请重新登录。"
+
+    @classmethod
+    def configured(cls, origin):
+        if os.name != "nt" or not os.environ.get("LOCALAPPDATA"):
+            return None
+        directory = Path(os.environ["LOCALAPPDATA"]) / "AIUsageTracker" / "sync"
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            cloud = SyncCloud(SYNC_PROJECT_URL, SYNC_PUBLISHABLE_KEY)
+            project = hashlib.sha256(cloud.url.encode("ascii")).hexdigest()[:16]
+            return cls(SyncStore(directory / f"sync-v1-{project}.sqlite3"), cloud, origin)
+        except (OSError, ValueError, sqlite3.Error):
+            log("同步项目配置或本机缓存无法读取")
+            return None
+
+    def start(self):
+        threading.Thread(target=self.background, name="usage-sync", daemon=True).start()
+        if self.enabled:
+            self.wake.set()
+
+    def stop(self):
+        self.closed.set()
+        self.wake.set()
+
+    def allowed(self, handler, write=False):
+        origin = handler.headers.get("Origin")
+        if handler.headers.get("Host") != self.origin.removeprefix("http://"):
+            return False
+        if not write:
+            return origin in (None, self.origin)
+        token = handler.headers.get("X-Sync-Token", "").encode("utf-8")
+        return origin == self.origin and hmac.compare_digest(token, self.token.encode("ascii"))
+
+    def status(self, preview=False):
+        with self.lock:
+            if self.pending and self.pending["expires"] <= time.monotonic():
+                self.pending = None
+                self.phase, self.error = "idle", "登录已过期，请从面板重新开始。"
+            owner = self.session["owner"] if self.session else None
+            connected = bool(owner)
+            enabled = self.enabled
+            phase = self.phase
+            error = self.error
+            retry_at = self.retry_at
+        _, label = self.store.identity()
+        devices, received = self.store.catalog(owner) if enabled else ([], None)
+        status = {
+            "configured": True, "token": self.token, "signedIn": connected, "enabled": enabled,
+            "label": label, "devices": devices, "phase": phase, "error": error,
+            "retryAt": retry_at if retry_at > time.time() else 0, "receivedAt": received,
+        }
+        if preview and connected and not enabled:
+            try:
+                days = sorted(sync_snapshots(self.load_history()))
+            except ValueError:
+                days = []
+            status["preview"] = {"first": days[0] if days else None,
+                                 "last": days[-1] if days else None, "days": len(days)}
+        return status
+
+    def login(self):
+        with self.lock:
+            if self.session:
+                return False
+            ticket = secrets.token_urlsafe(32)
+            verifier = secrets.token_urlsafe(48)
+            self.pending = {
+                "ticket": ticket, "verifier": verifier, "expires": time.monotonic() + 300, "cookie": None,
+            }
+            self.phase, self.error = "signing-in", ""
+        try:
+            opened = self.open_browser(f"{self.origin}/sync/auth/start?ticket={ticket}")
+        except (OSError, webbrowser.Error):
+            opened = False
+        if not opened:
+            with self.lock:
+                self.pending = None
+                self.phase, self.error = "idle", "无法打开系统浏览器。"
+            return False
+        return True
+
+    def authorize(self, ticket):
+        with self.lock:
+            saved = self.pending
+            if (not saved or saved["expires"] <= time.monotonic() or saved["ticket"] is None
+                    or not hmac.compare_digest(saved["ticket"], ticket)):
+                return None
+            cookie = secrets.token_urlsafe(32)
+            saved["ticket"] = None
+            saved["cookie"] = cookie
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(saved["verifier"].encode("ascii")).digest())
+            url = self.cloud.authorization_url(self.origin + self.callback_path, challenge.rstrip(b"=").decode("ascii"))
+            return url, cookie
+
+    @staticmethod
+    def parse_session(response, previous_owner=None):
+        user = response.get("user") or {}
+        owner = sync_id(user.get("id", previous_owner))
+        access, refresh = response.get("access_token"), response.get("refresh_token")
+        if any(not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{4,8192}", value)
+               for value in (access, refresh)) or previous_owner not in (None, owner):
+            raise ValueError("Invalid cloud session")
+        expiry = response.get("expires_at")
+        if type(expiry) not in (int, float) or not math.isfinite(expiry):
+            expires_in = response.get("expires_in", 3600)
+            if type(expires_in) is not int or expires_in <= 0:
+                raise ValueError("Invalid cloud session expiry")
+            expiry = time.time() + expires_in
+        return {"owner": owner, "access": access, "refresh": refresh, "expires": expiry}
+
+    def complete_login(self, code, cookie):
+        with self.lock:
+            saved = self.pending
+            if (not saved or saved["expires"] <= time.monotonic() or not saved["cookie"]
+                    or not hmac.compare_digest(saved["cookie"], cookie)):
+                return False
+            saved["cookie"] = None
+        try:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{8,256}", code):
+                raise ValueError("Invalid authorization code")
+            session = self.parse_session(self.cloud.exchange(code, saved["verifier"]))
+            with self.lock:
+                if self.pending is not saved or self.closed.is_set():
+                    return False
+                self.store.save_session(session, False)
+                self.session, self.enabled, self.pending = session, False, None
+                self.phase, self.error = "idle", ""
+            return True
+        except (AttributeError, KeyError, OSError, ValueError, sqlite3.Error, SyncRequestError):
+            with self.lock:
+                if self.pending is saved:
+                    self.pending = None
+                    self.phase, self.error = "idle", "GitHub 登录未完成，请确认账号已获邀请后重试。"
+            return False
+
+    def enable(self, label):
+        if (not isinstance(label, str) or not 1 <= len(label.strip()) <= 64
+                or any(ord(char) < 32 for char in label)):
+            return False
+        with self.lock:
+            if not self.session or self.enabled:
+                return False
+            self.store.set_label(label.strip())
+            self.store.save_session(self.session, True)
+            self.enabled, self.error = True, ""
+            self.registered = None
+            self.wake.set()
+            return True
+
+    def logout(self):
+        with self.lock:
+            if not self.session:
+                self.pending = None
+                self.phase, self.error = "idle", ""
+                return True
+            old = self.session
+            self.store.clear_session(old["owner"])
+            self.session, self.enabled, self.pending = None, False, None
+            self.registered, self.range = None, None
+            self.retry_at, self.failures = 0, 0
+            self.phase, self.error = "idle", ""
+
+        def revoke():
+            try:
+                self.cloud.logout(old["access"])
+            except SyncRequestError:
+                pass
+
+        threading.Thread(target=revoke, daemon=True).start()
+        return True
+
+    def request_sync(self, span=None):
+        with self.lock:
+            if not self.enabled:
+                return False
+            if span and span != self.range:
+                self.range = span
+                self.wake.set()
+            elif span is None:
+                self.wake.set()
+            return self.retry_at <= time.time()
+
+    def analytics(self, span, device):
+        with self.lock:
+            if not self.session or not self.enabled:
+                return None
+            result = self.store.read_range(self.session["owner"], span, device)
+            active = self.phase == "syncing"
+        if span != analytics_range("", date.today()):
+            self.request_sync(span)
+        elif result is None and not active:
+            self.request_sync()
+        if result is None:
+            return None
+        records, devices, received_at = result
+        return sync_analytics(records, span, devices, device, received_at)
+
+    def _active(self, owner):
+        if not self.session or not self.enabled or self.session["owner"] != owner or self.closed.is_set():
+            raise SyncRequestError(409)
+        return self.session
+
+    def _refresh_session(self, owner):
+        with self.lock:
+            old = self._active(owner)
+        session = self.parse_session(self.cloud.refresh(old["refresh"]), owner)
+        with self.lock:
+            if self._active(owner) is not old:
+                raise SyncRequestError(409)
+            self.store.save_session(session, True)
+            self.session = session
+        return session
+
+    def _rpc(self, owner, name, body):
+        with self.lock:
+            session = self._active(owner)
+        refreshed = session["expires"] < time.time() + 30
+        if refreshed:
+            session = self._refresh_session(owner)
+        try:
+            return self.cloud.rpc(name, body, session["access"])
+        except SyncRequestError as error:
+            if error.status != 401 or refreshed:
+                raise
+        session = self._refresh_session(owner)
+        return self.cloud.rpc(name, body, session["access"])
+
+    def _push(self, owner, device):
+        try:
+            snapshots = sync_snapshots(self.load_history())
+        except ValueError:
+            return "本机历史暂不可读。云端保留最近一次成功上传的用量。"
+        previous = self.store.uploads(owner)
+        batch, hashes, size = [], {}, 0
+        conflict = any(record[2] and day not in snapshots for day, record in previous.items())
+
+        def flush():
+            if not batch:
+                return False
+            result = self._rpc(owner, "sync_push_v1", {"device": device, "snapshots": batch})
+            if not isinstance(result, list) or len(result) != len(batch):
+                raise ValueError("Invalid sync receipts")
+            acknowledged = []
+            for item in result:
+                day, revision, accepted = item["day"], item["revision"], item["accepted"]
+                digest = hashes.pop(day)
+                if type(revision) is not int or revision < 0 or type(accepted) is not bool:
+                    raise ValueError("Invalid sync revision")
+                acknowledged.append((day, revision, digest if accepted else None, None if accepted else digest))
+            with self.lock:
+                self._active(owner)
+                self.store.record_uploads(owner, acknowledged)
+            batch.clear()
+            return any(item[3] for item in acknowledged)
+
+        for day, rows in sorted(snapshots.items()):
+            digest = hashlib.sha256(sync_json(rows).encode("utf-8")).hexdigest()
+            revision, accepted, rejected = previous.get(day, (0, None, None))
+            if digest == rejected:
+                conflict = True
+                continue
+            if digest == accepted:
+                continue
+            snapshot = {"day": day, "revision": revision, "rows": rows}
+            item_size = len(sync_json(snapshot).encode("utf-8")) + 1
+            if item_size > SYNC_BATCH_BYTES:
+                conflict = True
+                continue
+            if len(batch) >= 31 or size + item_size > SYNC_BATCH_BYTES:
+                conflict |= flush()
+                size = 0
+            batch.append(snapshot)
+            hashes[day] = digest
+            size += item_size
+        if flush() or conflict:
+            return "部分本机用量暂未同步。云端保留最近一次成功上传的用量。"
+        return ""
+
+    def _pull(self, owner, span):
+        start, end = span
+        cursor = None
+        entries = []
+        device_list = None
+        while True:
+            page = self._rpc(owner, "sync_pull_v1", {
+                "first_day": start.isoformat(), "last_day": end.isoformat(),
+                "after_day": cursor[0] if cursor else None, "after_device": cursor[1] if cursor else None,
+            })
+            days = page["days"]
+            if not isinstance(days, list) or len(days) > SYNC_PAGE_SIZE:
+                raise ValueError("Invalid sync page")
+            if device_list is None:
+                device_list = page["devices"]
+                if not isinstance(device_list, list):
+                    raise ValueError("Invalid sync devices")
+                device_list = [{"device_id": sync_id(item["device_id"]), "label": str(item["label"])[:64],
+                                "first_day": item.get("first_day"), "last_sync": item.get("last_sync")}
+                               for item in device_list]
+            for item in days:
+                day, device, rows = item["day"], sync_id(item["device_id"]), item["rows"]
+                if not start <= parse_iso_day(day) <= end or not isinstance(rows, list):
+                    raise ValueError("Invalid cloud day")
+                if cursor and (day, device) <= cursor:
+                    raise ValueError("Unordered sync page")
+                for row in rows:
+                    if (not isinstance(row["source_id"], str) or not isinstance(row["model"], str)
+                            or sync_count(row["tokens"]) is None
+                            or any(row[key] is not None and sync_count(row[key]) is None for key in ("input", "output"))):
+                        raise ValueError("Invalid cloud measurement")
+                cursor = day, device
+                entries.append(item)
+            if len(days) < SYNC_PAGE_SIZE:
+                break
+        with self.lock:
+            self._active(owner)
+            self.store.apply_range(owner, span, device_list, entries, datetime.now(timezone.utc).isoformat())
+
+    def synchronize(self):
+        with self.lock:
+            if not self.enabled or not self.session or time.time() < self.retry_at or self.closed.is_set():
+                return
+            owner = self.session["owner"]
+            requested = self.range
+            self.phase, self.error = "syncing", ""
+        try:
+            device, label = self.store.identity()
+            if self.registered != owner:
+                self._rpc(owner, "sync_register_v1", {"device": device, "label": label})
+                with self.lock:
+                    self._active(owner)
+                    self.registered = owner
+            warning = self._push(owner, device)
+            standard = analytics_range("", date.today())
+            self._pull(owner, standard)
+            if requested and requested != standard:
+                self._pull(owner, requested)
+            with self.lock:
+                self._active(owner)
+                self.phase = "idle"
+                self.error = warning
+                self.retry_at, self.failures = 0, 0
+        except (AttributeError, KeyError, OSError, TypeError, ValueError, sqlite3.Error, SyncRequestError) as error:
+            with self.lock:
+                if not self.session or self.session["owner"] != owner or self.closed.is_set():
+                    return
+                status = getattr(error, "status", None)
+                if status in (400, 401, 403):
+                    self.phase, self.error = "attention", "同步服务拒绝了请求，请核对邀请和登录状态。"
+                else:
+                    self.phase, self.error = "offline", "同步暂时失败，正在保留上次读取的结果。"
+                self.failures += 1
+                delay = min(300, 15 * 2 ** min(self.failures, 5))
+                self.retry_at = math.ceil(time.time()) + max(delay, getattr(error, "retry_after", 0))
+
+    def background(self):
+        while not self.closed.is_set():
+            delay = max(1, self.retry_at - time.time()) if self.retry_at else SYNC_INTERVAL
+            self.wake.wait(delay)
+            self.wake.clear()
+            if not self.closed.is_set():
+                self.synchronize()
 
 
 if __name__ == "__main__":

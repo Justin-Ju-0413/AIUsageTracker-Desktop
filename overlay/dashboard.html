@@ -137,6 +137,11 @@ button.pie-key:hover {background:var(--wash)}
 .update-notes p {white-space:pre-wrap;overflow-wrap:anywhere;max-height:130px;overflow:auto;font-size:12px;margin-top:4px}
 .update-dialog a {color:var(--clay)}
 .update-error {overflow-wrap:anywhere;color:var(--danger)}
+.sync-scope {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.sync-scope select {min-width:0;max-width:66%}
+.sync-label {display:grid;gap:4px;font-size:12px;margin-top:8px}
+.sync-label input {width:100%;font:inherit}
+.sync-devices {padding-left:18px;margin:8px 0 0;font-size:12px;overflow-wrap:anywhere}
 @media(max-width:375px){
   main{padding-inline:11px}.grab{padding-inline:10px}
   .dates button{padding-inline:6px}#source-filter{max-width:40%}
@@ -150,11 +155,16 @@ button.pie-key:hover {background:var(--wash)}
   <div class="actions"><span id="stamp" title="面板正在读取用量">读取中</span>
     <button class="control" id="refresh" title="立即刷新" aria-label="立即刷新">↻</button>
     <button class="control" id="update-entry" aria-haspopup="dialog" aria-controls="update-dialog" aria-expanded="false" hidden>更新</button>
+    <button class="control" id="sync-entry" aria-haspopup="dialog" aria-controls="sync-dialog" aria-expanded="false" hidden>同步</button>
     <button class="control" id="btn-pin" title="切换置顶" aria-pressed="false" hidden>置顶</button>
     <button class="control" id="btn-close" title="关闭挂件" aria-label="关闭挂件" hidden>×</button>
   </div>
 </header>
 <main id="content">
+  <div class="sync-scope" id="sync-scope" hidden>
+    <label for="sync-device">统计设备</label>
+    <select id="sync-device" class="control"><option value="local">本机</option></select>
+  </div>
   <section class="metrics" aria-label="全部来源用量概览">
     <div class="primary"><p class="metric-label">今日 Token</p><p class="metric" id="kpi-today">—</p><p class="minor" id="today-date"></p></div>
     <div class="secondary"><p class="metric-label">近 15 天累计</p><p class="metric" id="kpi-all">—</p><p class="minor" id="kpi-period"></p></div>
@@ -252,6 +262,26 @@ button.pie-key:hover {background:var(--wash)}
     </div>
   </section>
 </dialog>
+<dialog class="update-dialog" id="sync-dialog" aria-labelledby="sync-title">
+  <header class="section-head">
+    <h2 id="sync-title">用量同步</h2>
+    <form method="dialog"><button class="control" aria-label="关闭用量同步">关闭</button></form>
+  </header>
+  <p id="sync-state" role="status">读取同步状态…</p>
+  <div id="sync-preview" class="update-confirmation" hidden>
+    <p id="sync-dates"></p>
+    <p class="minor">上传设备、日期、来源、模型和 Token 汇总。每台设备请使用独立采集的历史。</p>
+    <label class="sync-label">设备名称<input id="sync-label" class="control" maxlength="64" autocomplete="off"></label>
+  </div>
+  <ul id="sync-devices" class="sync-devices" aria-label="同步设备" hidden></ul>
+  <div class="update-actions">
+    <button class="control primary-action" type="button" id="sync-login" hidden>使用 GitHub 登录</button>
+    <button class="control primary-action" type="button" id="sync-enable" hidden>确认开启同步</button>
+    <button class="control" type="button" id="sync-now" hidden>立即同步</button>
+    <button class="control" type="button" id="sync-logout" hidden>退出同步</button>
+  </div>
+  <p id="sync-error" class="update-error" role="status" hidden></p>
+</dialog>
 <script src="/usage_charts.js"></script>
 <script src="/update_ui.js" defer></script>
 <script>
@@ -298,6 +328,12 @@ const state = {days:[], today:'', updated:'', historyUpdatedAt:null, historyStar
   range:1, source:'', sourceName:'', day:'', tab:'sources', allRows:false, expanded:'', chartFocus:''};
 let loading = false;
 let calendarRequest = null;
+let usageRequest = null;
+let usageScope = 'local';
+let syncStatus = null;
+let syncAction = false;
+let readingSync = false;
+let syncTimer = 0;
 const amount = rows => rows.reduce((sum, row) => sum + row.tokens, 0);
 function normalize(data, range) {
   if (!data || !isoDay.test(data.today) || !Array.isArray(data.days))
@@ -378,8 +414,10 @@ function fillMetrics() {
   byId('stamp').textContent = state.updated ? '读取于 '+state.updated.slice(0,5) : '读取时间未知';
   byId('stamp').title = state.updated ? '面板读取于 '+state.today+' '+state.updated : '读取时间未知';
   const collected = timeLabel(state.historyUpdatedAt);
-  byId('history-stamp').textContent = collected ? '历史采集于 '+collected : '采集时间未知';
-  byId('history-stamp').title = collected ? '历史采集时间 '+state.historyUpdatedAt : '历史采集时间未知';
+  const cloudView = usageScope !== 'local';
+  const age = cloudView ? '上次同步' : '历史采集';
+  byId('history-stamp').textContent = collected ? age+'于 '+collected : age+'时间未知';
+  byId('history-stamp').title = collected ? age+'时间 '+state.historyUpdatedAt : age+'时间未知';
 
   const check = state.codexCheck;
   const checked = timeLabel(check?.checked_at);
@@ -390,7 +428,7 @@ function fillMetrics() {
   };
   const result = Object.hasOwn(results,check?.state) ? results[check.state] : 'Codex 暂不可核验';
   const checkNode = byId('codex-check');
-  status('codex-check', result+(checked ? ' · 核对 '+checked : ''));
+  status('codex-check', cloudView ? '按各设备记录的自然日合计' : result+(checked ? ' · 核对 '+checked : ''));
   checkNode.classList.toggle('attention',check?.state === 'lagging' || check?.state === 'different');
 }
 function fillSourceOptions() {
@@ -811,6 +849,145 @@ async function readJSON(url,onUnavailable,abort=new AbortController()) {
     return await response.json();
   } finally {clearTimeout(timeout);}
 }
+function usageUrl(params = new URLSearchParams()) {
+  if (usageScope !== 'local') params.set('device', usageScope);
+  const query = params.toString();
+  return (usageScope === 'local' ? '/analytics.json' : '/sync/analytics') + (query ? '?' + query : '');
+}
+
+function chooseDevice(scope) {
+  if (usageScope === scope) return;
+  usageScope = scope;
+  if (usageRequest) usageRequest.abort();
+  if (calendarRequest) calendarRequest.abort.abort();
+  calendarRequest = null;
+  preserveView(()=>{
+    clearPeriodSelection();
+    Object.assign(state,{days:[],calendarData:null,calendarFailure:'',hasUsage:false,source:'',sourceName:'',
+      today:'',updated:'',historyStart:null,historyUpdatedAt:null,codexCheck:null});
+    for (const id of ['kpi-today','kpi-all']) {
+      byId(id).textContent='—';
+      byId(id).title='';
+    }
+    for (const id of ['today-date','kpi-period']) byId(id).textContent='';
+    byId('stamp').textContent='读取中';
+    byId('history-stamp').textContent=scope === 'local' ? '采集时间未知' : '同步时间未知';
+    status('codex-check',scope === 'local' ? 'Codex 暂不可核验' : '按各设备记录的自然日合计');
+    fillSourceOptions();
+    byId('trend-chart').hidden=true;
+    byId('pie-chart').hidden=true;
+    byId('chart-info').textContent='';
+    byId('detail-scope').textContent='';
+    status('cache-scope','');
+    byId('more').hidden=true;
+    byId('details-list').replaceChildren(element('p','empty','正在读取所选设备的用量…'));
+  });
+  refreshUsage();
+}
+
+function renderSync() {
+  const snapshot = syncStatus;
+  byId('sync-entry').hidden = !snapshot?.configured;
+  if (!snapshot?.configured) {
+    byId('sync-scope').hidden = true;
+    chooseDevice('local');
+    return;
+  }
+  byId('sync-preview').hidden = !snapshot.signedIn || snapshot.enabled;
+  byId('sync-login').hidden = snapshot.signedIn;
+  byId('sync-enable').hidden = !snapshot.signedIn || snapshot.enabled;
+  byId('sync-now').hidden = !snapshot.enabled;
+  byId('sync-logout').hidden = !snapshot.signedIn && snapshot.phase !== 'signing-in';
+  for (const action of ['login','enable','now','logout']) {
+    byId('sync-'+action).disabled = syncAction || (action === 'now' &&
+      (snapshot.phase === 'syncing' || snapshot.retryAt * 1000 > Date.now()));
+  }
+  const preview = snapshot.preview;
+  if (preview) {
+    byId('sync-dates').textContent = preview.days
+      ? `${preview.first} 至 ${preview.last}，共 ${preview.days} 天用量。`
+      : '本机尚无可上传的记录。';
+    const field = byId('sync-label');
+    if (!field.value) field.value = snapshot.label;
+  }
+  const message = snapshot.phase === 'signing-in' ? '请在系统浏览器完成 GitHub 登录。'
+    : snapshot.phase === 'syncing' ? '正在同步用量…'
+    : snapshot.enabled ? '用量同步已开启。'
+    : snapshot.signedIn ? '已登录。请确认本机用量的上传范围。' : '同步已关闭。';
+  byId('sync-state').textContent = message;
+  status('sync-error',snapshot.error || '');
+  const devices = Array.isArray(snapshot.devices) ? snapshot.devices : [];
+  const list = byId('sync-devices');
+  list.replaceChildren(...devices.map(device => element('li','',device.label+
+    (timeLabel(device.last_sync) ? ' · 上传于 '+timeLabel(device.last_sync) : ' · 尚未上传'))));
+  list.hidden = !devices.length;
+  const deviceSelect = byId('sync-device');
+  const options = [new Option('本机','local'), new Option('全部同步设备','all'),
+    ...devices.map(device => new Option(device.label,device.device_id))];
+  if (options.map(option=>option.value+option.text).join() !== [...deviceSelect.options].map(option=>option.value+option.text).join())
+    deviceSelect.replaceChildren(...options);
+  if ((!snapshot.enabled && usageScope !== 'local') || !options.some(option=>option.value === usageScope))
+    chooseDevice('local');
+  deviceSelect.value = usageScope;
+  byId('sync-scope').hidden = !snapshot.enabled;
+}
+
+async function refreshSync() {
+  if (demoMode || readingSync) return;
+  clearTimeout(syncTimer);
+  readingSync = true;
+  try {
+    const previous = syncStatus;
+    const dialog = byId('sync-dialog');
+    syncStatus = await readJSON('/sync/status'+(dialog.open ? '?preview=1' : ''));
+    renderSync();
+    if (usageScope !== 'local' && previous?.receivedAt !== syncStatus.receivedAt) refreshUsage();
+  } catch {
+    if (byId('sync-dialog').open) status('sync-error','暂时无法读取同步状态。');
+  } finally {
+    readingSync = false;
+    if (syncStatus?.configured) {
+      const active = byId('sync-dialog').open || usageScope !== 'local';
+      syncTimer = setTimeout(refreshSync, active ? 3000 : 30000);
+    }
+  }
+}
+
+async function runSyncAction(action, body = {}) {
+  if (!syncStatus?.token || syncAction) return;
+  syncAction = true;
+  renderSync();
+  try {
+    const response = await fetch('/sync/'+action,{
+      method:'POST',cache:'no-store',signal:AbortSignal.timeout(6000),
+      headers:{'Content-Type':'application/json','X-Sync-Token':syncStatus.token},body:JSON.stringify(body),
+    });
+    if (!response.ok) throw Error('sync action rejected');
+    if (action === 'logout') byId('sync-label').value='';
+    await refreshSync();
+  } catch {
+    status('sync-error','同步操作暂时失败，请稍后重试。');
+  } finally {
+    syncAction = false;
+    for (const id of ['login','enable','now','logout']) {
+      byId('sync-'+id).disabled = id === 'now' && (syncStatus.phase === 'syncing' || syncStatus.retryAt * 1000 > Date.now());
+    }
+  }
+}
+
+byId('sync-entry').addEventListener('click',()=>{
+  byId('sync-dialog').showModal();
+  byId('sync-entry').setAttribute('aria-expanded','true');
+  refreshSync();
+});
+byId('sync-dialog').addEventListener('close',()=>byId('sync-entry').setAttribute('aria-expanded','false'));
+byId('sync-login').addEventListener('click',()=>runSyncAction('login'));
+byId('sync-enable').addEventListener('click',()=>runSyncAction('enable',{label:byId('sync-label').value}));
+byId('sync-now').addEventListener('click',()=>runSyncAction('now'));
+byId('sync-logout').addEventListener('click',()=>runSyncAction('logout'));
+byId('sync-device').addEventListener('change',event=>chooseDevice(event.target.value));
+refreshSync();
+
 async function refreshCalendar() {
   const range = calendarPeriod(), key = calendarKey(range);
   if (!range || calendarRequest?.key === key) return;
@@ -820,8 +997,12 @@ async function refreshCalendar() {
   preserveView(()=>{state.calendarFailure='';fillChart();fillDetails();});
   const params = new URLSearchParams({start:range.start,end:range.end});
   try {
-    const data = await readJSON('/analytics.json?'+params,null,request.abort);
+    const data = await readJSON(usageUrl(params),null,request.abort);
     if (calendarRequest !== request || calendarKey(calendarPeriod()) !== key) return;
+    if (data.pending) {
+      preserveView(()=>{state.calendarData=null;fillChart();fillDetails();});
+      return;
+    }
     const next = normalize(data,range);
     preserveView(()=>{
       state.calendarData={key,days:next.days};
@@ -834,10 +1015,18 @@ async function refreshCalendar() {
   } finally {if(calendarRequest === request) calendarRequest=null;}
 }
 async function refreshUsage() {
+  if (usageRequest) usageRequest.abort();
+  const request = new AbortController();
+  usageRequest = request;
   try {
-    const data=await readJSON('/analytics.json',error=>{
+    const data=await readJSON(usageUrl(),error=>{
       if (typeof error?.window_controls === 'boolean') setWindowControls(error.window_controls);
-    });
+    },request);
+    if (usageRequest !== request) return;
+    if (data.pending) {
+      status('status-usage','所选设备的用量等待云端同步。');
+      return;
+    }
     const next=normalize(data);
     setWindowControls(data.window_controls !== false);
     preserveView(()=>{
@@ -847,6 +1036,7 @@ async function refreshUsage() {
     });
     await refreshCalendar();
   } catch {
+    if (usageRequest !== request) return;
     const lastRead = state.updated ? '（上次读取于 '+state.today+' '+state.updated+'）' : '';
     status('status-usage',state.hasUsage ? '用量读取失败，保留上次数据'+lastRead+'。' : '暂时无法读取用量，可点击刷新重试。');
     if(!state.hasUsage) {
@@ -854,7 +1044,7 @@ async function refreshUsage() {
       byId('stamp').title='尚未读取用量';
       byId('details-list').replaceChildren(element('p','empty','用量数据尚未加载。'));
     }
-  }
+  } finally {if (usageRequest === request) usageRequest = null;}
 }
 async function refreshQuota() {
   try {

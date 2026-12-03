@@ -83,3 +83,34 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Start the pinned upstream Monitor and packaged dashboard
         run: ./tests/windows_monitor_smoke.ps1
+
+  sync-database:
+    name: Sync database isolation and snapshots
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: fixture
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Apply and exercise the pilot schema
+        run: |
+          psql -v ON_ERROR_STOP=1 -f tests/sync_database_fixture.sql
+          for migration in supabase/migrations/*.sql; do
+            psql -v ON_ERROR_STOP=1 -f "$migration"
+          done
+          psql -v ON_ERROR_STOP=1 -f tests/sync_database.sql
