@@ -114,6 +114,27 @@ test('update status shows versions and prints notes as text with a fixed release
   assert.match(get('status').textContent, /手动安装/);
 });
 
+test('a cached check is labeled and a failed refresh preserves the last successful time', async () => {
+  const {backend, get, tick} = panel();
+  await settle();
+  const successful = backend.status.lastChecked;
+  Object.assign(backend.status, {
+    available: null, checkOutcome: 'current', checkCached: true, lastSuccessfulCheck: successful,
+  });
+  await tick();
+  assert.match(get('status').textContent, /本机缓存/);
+  assert.equal(get('success').hidden, true);
+
+  Object.assign(backend.status, {
+    checkOutcome: 'network-error', checkCached: false, phase: 'error', lastChecked: '2026-12-02T10:05:00Z',
+  });
+  await tick();
+  assert.match(get('status').textContent, /未完成/);
+  assert.equal(get('success').hidden, false);
+  assert.equal(get('success-time').dateTime, successful);
+  assert.equal(get('checked').dateTime, backend.status.lastChecked);
+});
+
 test('installation waits for an explicit confirmation and a committed restart', async () => {
   const {backend, get, tick} = panel();
   await settle();

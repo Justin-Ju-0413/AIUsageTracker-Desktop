@@ -63,8 +63,9 @@
       return retry ? 'GitHub 暂时限制了更新检查。' : '上次更新检查遇到 GitHub 限流，现在可以重试。';
     }
     if (checkOutcome === 'network-error') return '上次更新检查未完成，请检查网络后重试。';
-    if (available) return installable ? '有新版本可安装。' : '此版本需要手动安装。';
-    if (checkOutcome === 'current') return '已是最新正式版。';
+    const suffix = snapshot.checkCached ? '（本机缓存）。' : '。';
+    if (available) return (installable ? '有新版本可安装' : '此版本需要手动安装') + suffix;
+    if (checkOutcome === 'current') return snapshot.checkCached ? '上次检查没有可用更新' + suffix : '已是最新正式版。';
     return lastChecked ? '请重新检查，确认是否有新版本。' : '尚未检查更新。';
   }
 
@@ -89,6 +90,12 @@
     text(retryTime, retry ? localRetryTime.format(retry) : '');
     retryTime.dateTime = retry ? new Date(retry).toISOString() : '';
     const failedCheck = ['rate-limited', 'network-error'].includes(snapshot.checkOutcome);
+    const lastSuccessful = Date.parse(snapshot.lastSuccessfulCheck);
+    const showSuccess = failedCheck && Number.isFinite(lastSuccessful);
+    const successTime = item('success-time');
+    item('success-label').hidden = item('success').hidden = !showSuccess;
+    text(successTime, showSuccess ? localTime.format(lastSuccessful) : '');
+    successTime.dateTime = showSuccess ? snapshot.lastSuccessfulCheck : '';
     const phaseMessage = phase === 'error' && failedCheck ? '' : phases[phase];
     const statusText = reconnecting ? '正在等待面板服务重新连接…' : phaseMessage || checkStatus(installable, retry);
     text(status, statusText);

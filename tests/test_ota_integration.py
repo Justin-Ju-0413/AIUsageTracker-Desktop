@@ -1,5 +1,7 @@
 """Exercise two real dashboard packages on a disposable loopback port."""
 
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -9,26 +11,119 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from email.message import Message
+from http import HTTPStatus
 from unittest.mock import patch
+from urllib.request import BaseHandler, ProxyHandler, build_opener
+from urllib.response import addinfourl
 from zipfile import ZipFile
 
-from tools.package_release import build_package
+from tools.package_release import RELEASE_MANIFEST_ASSET, build_package
 
 import ota_state as ota
-from ota_release import ReleaseSource
+from dashboard import StaticReleaseSource
+from ota_release import LATEST_URL, RELEASES_URL, IncompatibleRelease, RateLimited, ReleaseError, _GitHubRedirect
 
 
-class PackageSource(ReleaseSource):
-    def __init__(self, version, archive, checksum):
-        digest = checksum.read_text(encoding="ascii").split()[0]
-        self.release = {"version": version, "digest": digest, "size": archive.stat().st_size}
-        self.files = {path.name: path for path in (archive, checksum)}
+TARGET = "v0.2.2"
+LATEST_MANIFEST = f"{RELEASES_URL}/latest/download/{RELEASE_MANIFEST_ASSET}"
+TAG_MANIFEST = f"{RELEASES_URL}/download/{TARGET}/{RELEASE_MANIFEST_ASSET}"
+CDN_MANIFEST = "https://release-assets.githubusercontent.com/fixtures/manifest"
+VALID_MANIFEST = {
+    "schema": 1, "version": TARGET, "platform": "windows-x64", "bootstrap_api": 1, "size": 1024, "sha256": "a" * 64,
+}
 
-    def _download(self, url, limit, **options):
-        data = self.files[url.rsplit("/", 1)[-1]].read_bytes()
-        if len(data) > limit:
-            raise ValueError("Oversized fixture")
-        return data
+
+class GitHubFixture(BaseHandler):
+    handler_order = 100
+
+    def __init__(self, manifest):
+        self.requests = []
+        self.replies = {
+            LATEST_MANIFEST: (302, {"Location": TAG_MANIFEST}, b""),
+            TAG_MANIFEST: (302, {"Location": CDN_MANIFEST}, b""),
+            CDN_MANIFEST: (200, {}, manifest),
+        }
+
+    def https_open(self, request):
+        url = request.full_url
+        self.requests.append(url)
+        status, values, payload = self.replies[url]
+        headers = Message()
+        for name, value in values.items():
+            headers[name] = value
+        response = addinfourl(io.BytesIO(payload), headers, url, status)
+        response.msg = HTTPStatus(status).phrase
+        return response
+
+    def opener(self, *handlers):
+        return build_opener(ProxyHandler({}), self, *handlers)
+
+    def source(self):
+        source = StaticReleaseSource()
+        source.github.opener = self.opener(_GitHubRedirect())
+        return source
+
+
+class StaticUpdateManifestTests(unittest.TestCase):
+    def test_reads_the_static_asset_without_using_the_rest_api(self):
+        fixture = GitHubFixture(json.dumps(VALID_MANIFEST).encode())
+        with patch("dashboard.urllib.request.build_opener", side_effect=fixture.opener):
+            release = fixture.source().latest()
+        self.assertEqual(fixture.requests, [LATEST_MANIFEST, TAG_MANIFEST, CDN_MANIFEST])
+        self.assertEqual(release, {
+            "version": TARGET, "size": 1024, "digest": "a" * 64, "url": f"{RELEASES_URL}/tag/{TARGET}",
+        })
+
+    def test_legacy_release_fallback_only_for_missing_manifest(self):
+        fixture = GitHubFixture(b"")
+        fixture.replies[TAG_MANIFEST] = (404, {}, b"")
+        old = "v0.2.0"
+        archive = f"AIUsageTracker-Desktop-{old}-windows-x64-overlay.zip"
+        fallback = {
+            "tag_name": old, "draft": False, "prerelease": False,
+            "assets": [
+                {"name": name, "state": "uploaded", "size": 123, "digest": "sha256:" + "a" * 64,
+                 "browser_download_url": f"{RELEASES_URL}/download/{old}/{name}"}
+                for name in (archive, archive + ".sha256")
+            ],
+        }
+        fixture.replies[LATEST_URL] = (200, {}, json.dumps(fallback).encode())
+        with patch("dashboard.urllib.request.build_opener", side_effect=fixture.opener):
+            source = fixture.source()
+            self.assertEqual(source.latest()["version"], old)
+            self.assertEqual(fixture.requests, [LATEST_MANIFEST, TAG_MANIFEST, LATEST_URL])
+            fixture.replies[TAG_MANIFEST] = (429, {"Retry-After": "180"}, b"")
+            fixture.requests.clear()
+            with self.assertRaises(RateLimited) as error:
+                source.latest()
+            self.assertEqual(error.exception.retry_after, 180)
+            self.assertEqual(fixture.requests, [LATEST_MANIFEST, TAG_MANIFEST])
+
+    def test_rejects_unsafe_redirects_and_versions(self):
+        for origin, target, expected in (
+            (LATEST_MANIFEST, "https://example.org/update-manifest.json", [LATEST_MANIFEST]),
+            (LATEST_MANIFEST, TAG_MANIFEST.replace(TARGET, TARGET + "-rc.1"), [LATEST_MANIFEST]),
+            (TAG_MANIFEST, "https://example.org/update-manifest.json", [LATEST_MANIFEST, TAG_MANIFEST]),
+        ):
+            with self.subTest(target=target):
+                fixture = GitHubFixture(json.dumps(VALID_MANIFEST).encode())
+                fixture.replies[origin] = (302, {"Location": target}, b"")
+                with patch("dashboard.urllib.request.build_opener", side_effect=fixture.opener):
+                    with self.assertRaises(ReleaseError):
+                        fixture.source().latest()
+                self.assertEqual(fixture.requests, expected)
+
+    def test_invalid_metadata_and_incompatible_bootstrap(self):
+        for overrides, error_type in (
+            ({"version": "v0.2.3"}, ReleaseError), ({"sha256": "incorrect"}, ReleaseError),
+            ({"size": True}, ReleaseError), ({"bootstrap_api": 2}, IncompatibleRelease),
+        ):
+            with self.subTest(overrides=overrides):
+                fixture = GitHubFixture(json.dumps({**VALID_MANIFEST, **overrides}).encode())
+                with patch("dashboard.urllib.request.build_opener", side_effect=fixture.opener):
+                    with self.assertRaises(error_type):
+                        fixture.source().latest()
 
 
 class PackagedOTAIntegrationTests(unittest.TestCase):
@@ -37,8 +132,16 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
             temp = Path(temporary).resolve()
             app = temp / "portable"
             app.mkdir()
-            current, _ = build_package("v0.2.0", temp / "assets")
-            next_package = PackageSource("v0.2.1", *build_package("v0.2.1", temp / "assets"))
+            current, _ = build_package("v0.2.1", temp / "baseline")
+            archive, checksum = build_package(TARGET, temp / "candidate")
+            github = GitHubFixture(archive.with_name(RELEASE_MANIFEST_ASSET).read_bytes())
+            for path in (archive, checksum):
+                github.replies[f"{RELEASES_URL}/download/{TARGET}/{path.name}"] = (200, {}, path.read_bytes())
+            with patch("dashboard.urllib.request.build_opener", side_effect=github.opener):
+                source = github.source()
+                release = source.latest()
+            self.assertEqual(release["digest"], hashlib.sha256(archive.read_bytes()).hexdigest())
+            self.assertEqual(release["size"], archive.stat().st_size)
             with ZipFile(current) as package:
                 for name in package.namelist():
                     if name.startswith("overlay/"):
@@ -59,7 +162,7 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
                 test_socket.bind(("127.0.0.1", 0))
                 port = test_socket.getsockname()[1]
             nonce = secrets.token_urlsafe(32)
-            identities = [("v0.2.0", nonce)]
+            identities = [("v0.2.1", nonce)]
             with patch.dict(os.environ, {
                 "LOCALAPPDATA": str(local_data), "APPDATA": str(roaming),
                 "AI_USAGE_TRACKER_HISTORY": str(roaming / "token-usage-widget" / "history.json"),
@@ -67,13 +170,13 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
             }):
                 initial = ota._launch(store, store.runtime(), nonce, port)
                 try:
-                    self.assertTrue(ota._wait_for_dashboard(initial, port, "v0.2.0", nonce))
-                    store.stage(next_package, next_package.release)
-                    target, nonce = self.apply(store, port, identities, "v0.2.1", nonce)
+                    self.assertTrue(ota._wait_for_dashboard(initial, port, "v0.2.1", nonce))
+                    store.stage(source, release)
+                    target, nonce = self.apply(store, port, identities, TARGET, nonce)
                     self.assertEqual(store.runtime(), store.locate(target))
-                    self.assertEqual(store.view()["previous"], "v0.2.0")
-                    version, nonce = self.apply(store, port, identities, "v0.2.0", nonce, rollback=True)
-                    self.assertEqual(version, "v0.2.0")
+                    self.assertEqual(store.view()["previous"], "v0.2.1")
+                    version, nonce = self.apply(store, port, identities, "v0.2.1", nonce, rollback=True)
+                    self.assertEqual(version, "v0.2.1")
                     self.assertEqual(store.runtime(), app)
                     self.assertEqual(store.view()["previous"], target)
                     self.assertEqual({path: path.read_bytes() for path in sentinels}, sentinels)
