@@ -13,8 +13,7 @@
   const rollback = item('rollback');
   const confirm = item('confirm');
   const cancel = item('cancel');
-  const localTime = new Intl.DateTimeFormat('zh-CN', {dateStyle: 'medium', timeStyle: 'short'});
-  const localRetryTime = new Intl.DateTimeFormat('zh-CN', {dateStyle: 'medium', timeStyle: 'medium'});
+  const localTime = new Intl.DateTimeFormat('zh-CN', {dateStyle: 'medium', timeStyle: 'medium'});
   const phases = {
     checking: '正在检查正式版本…',
     downloading: '正在下载和校验更新…',
@@ -87,7 +86,7 @@
     const retry = retryDeadline();
     const retryTime = item('retry-time');
     item('retry-label').hidden = item('retry').hidden = !retry;
-    text(retryTime, retry ? localRetryTime.format(retry) : '');
+    text(retryTime, retry ? localTime.format(retry) : '');
     retryTime.dateTime = retry ? new Date(retry).toISOString() : '';
     const failedCheck = ['rate-limited', 'network-error'].includes(snapshot.checkOutcome);
     const lastSuccessful = Date.parse(snapshot.lastSuccessfulCheck);

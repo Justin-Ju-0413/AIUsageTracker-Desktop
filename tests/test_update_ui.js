@@ -126,13 +126,14 @@ test('a cached check is labeled and a failed refresh preserves the last successf
   assert.equal(get('success').hidden, true);
 
   Object.assign(backend.status, {
-    checkOutcome: 'network-error', checkCached: false, phase: 'error', lastChecked: '2026-12-02T10:05:00Z',
+    checkOutcome: 'network-error', checkCached: false, phase: 'error', lastChecked: '2026-12-02T10:03:56Z',
   });
   await tick();
   assert.match(get('status').textContent, /未完成/);
   assert.equal(get('success').hidden, false);
   assert.equal(get('success-time').dateTime, successful);
   assert.equal(get('checked').dateTime, backend.status.lastChecked);
+  assert.notEqual(get('success-time').textContent, get('checked').textContent);
 });
 
 test('installation waits for an explicit confirmation and a committed restart', async () => {
