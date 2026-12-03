@@ -1,4 +1,4 @@
-"""Build a portable overlay ZIP and its SHA-256 manifest from an explicit allowlist."""
+"""Build a portable overlay ZIP and its release metadata from an explicit allowlist."""
 
 import argparse
 import hashlib
@@ -35,6 +35,7 @@ FILES = (
     "upstream/LICENSE",
 )
 VERSION_PATTERN = r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?"
+RELEASE_MANIFEST_ASSET = "update-manifest.json"
 
 
 def build_package(version, output_dir):
@@ -77,6 +78,14 @@ def build_package(version, output_dir):
     digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
     checksum_path = archive_path.with_suffix(".zip.sha256")
     checksum_path.write_bytes(f"{digest}  {archive_path.name}\n".encode("ascii"))
+    if "-" not in version:
+        release_manifest = {
+            "schema": 1, "version": version, "platform": "windows-x64", "bootstrap_api": BOOTSTRAP_API,
+            "size": archive_path.stat().st_size, "sha256": digest,
+        }
+        (output_dir / RELEASE_MANIFEST_ASSET).write_bytes(
+            (json.dumps(release_manifest, sort_keys=True, indent=2) + "\n").encode("ascii")
+        )
     return archive_path, checksum_path
 
 
@@ -84,7 +93,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", default=(ROOT / "VERSION").read_text(encoding="utf-8").strip(),
                         help="Release tag (defaults to VERSION).")
-    parser.add_argument("--output-dir", required=True, type=Path, help="Directory for the ZIP and checksum.")
+    parser.add_argument("--output-dir", required=True, type=Path, help="Directory for the ZIP and release metadata.")
     args = parser.parse_args()
     try:
         archive, checksum = build_package(args.version, args.output_dir)
@@ -92,6 +101,8 @@ def main():
         parser.error(str(exc))
     print(archive.resolve())
     print(checksum.resolve())
+    if "-" not in args.version:
+        print(archive.with_name(RELEASE_MANIFEST_ASSET).resolve())
 
 
 if __name__ == "__main__":

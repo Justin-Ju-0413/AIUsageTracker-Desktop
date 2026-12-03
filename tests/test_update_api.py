@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "overlay"))
-from dashboard import CHECK_INTERVAL, Handler, UpdateController, bind_dashboard
+from dashboard import CHECK_CACHE_SECONDS, CHECK_INTERVAL, Handler, UpdateController, bind_dashboard
 from ota_release import RUNTIME_REQUIRED, IncompatibleRelease, RateLimited
 
 
@@ -151,6 +151,32 @@ class UpdateApiTests(unittest.TestCase):
         self.assertIsNone(after["available"])
         self.assertIsNone(after["releaseUrl"])
         self.assertFalse(after["installable"])
+
+    def test_recent_success_is_cached_across_restart_and_kept_on_rate_limit(self):
+        now = self.clock.return_value
+        self.assertEqual(self.post("check")[0], 202)
+        first = self.wait_result()
+        self.assertEqual(first["lastSuccessfulCheck"], first["lastChecked"])
+        self.assertFalse(first["checkCached"])
+        self.clock.return_value = now + 11
+        self.controller = self.new_controller()
+        self.server.updates = self.controller
+        self.assertEqual(self.post("check")[0], 202)
+        cached = self.wait_result()
+        self.assertTrue(cached["checkCached"])
+        self.assertEqual(cached["lastChecked"], first["lastChecked"])
+        self.source.latest.assert_called_once_with()
+
+        self.clock.return_value = now + CHECK_CACHE_SECONDS
+        self.source.latest.side_effect = RateLimited(60)
+        self.assertEqual(self.post("check")[0], 202)
+        failed = self.wait_result()
+        self.assertEqual(failed["checkOutcome"], "rate-limited")
+        self.assertFalse(failed["checkCached"])
+        self.assertNotEqual(failed["lastChecked"], first["lastChecked"])
+        self.assertEqual(failed["lastSuccessfulCheck"], first["lastChecked"])
+        self.assertEqual(self.new_controller().status()["lastSuccessfulCheck"], first["lastChecked"])
+        self.assertEqual(self.source.latest.call_count, 2)
 
     def test_last_completed_network_outcome_survives_restart_and_in_flight_check(self):
         self.source.latest.side_effect = OSError("Offline")

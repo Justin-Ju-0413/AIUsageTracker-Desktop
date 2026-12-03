@@ -26,19 +26,21 @@ if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) {
 
 ## 从源代码构建
 
-在计划发布的 Git 提交上，使用 Python 3.12 或 3.13 执行下列命令。打包器读取 `VERSION` 和明确列出的仓库文件，生成带面板版本清单的 ZIP 和 `.zip.sha256`。正式发布时为对应 Git 标签附上这两个文件。
+在计划发布的 Git 提交上，使用 Python 3.12 或 3.13 执行下列命令。每个待发布版本使用单独的输出目录。打包器读取 `VERSION` 和明确列出的仓库文件，为正式格式的版本号生成 ZIP、`.zip.sha256` 和 `update-manifest.json`。
 
 ```powershell
 python tools/package_release.py --output-dir ./dist
 ```
 
-Windows CI 也会保留同一次构建的 ZIP 和 SHA‑256，可在对应提交的 Actions 运行中下载 `windows-x64-overlay-candidate`。候选包用于实机验收。正式发布记录以 GitHub Releases 为准。
+Windows CI 会将同一次构建的三个文件保存在对应提交的 Actions 产物 `windows-x64-overlay-candidate` 中。发布正式版时，将三个文件附到同一个 Release。确认标签、清单中的版本、ZIP 字节数和 SHA‑256 相符，再将该 Release 发布为最新正式版。
+
+面板从 `releases/latest/download/update-manifest.json` 读取最新正式版本。旧 Release 缺少清单时，面板会使用原 GitHub API 检查。清单下载遇到网络错误或限流时，面板会显示失败结果及最近成功检查时间。
 
 版本清单使用正式格式的版本号。用 `--version v0.2.0-rc.1` 构建的预发布包可手动运行。升级稳定启动器或改变交接协议时，增加启动器兼容版本，并在该版发布说明写明手动覆盖步骤。
 
 ## 发布验收
 
-在对应提交的 Windows CI 和以下实机验收通过后，为 GitHub Release 附上 ZIP、SHA‑256、实际验证过的兼容版本和已知限制。
+在对应提交的 Windows CI 和以下实机验收通过后，为 GitHub Release 附上三个构建文件，并在发布说明中记录实际验证过的兼容版本和已知限制。
 
 | 检查 | 实机验收标准 |
 | --- | --- |
@@ -47,7 +49,7 @@ Windows CI 也会保留同一次构建的 ZIP 和 SHA‑256，可在对应提交
 | Microsoft Edge 回退 | 在未安装 pywebview 的测试环境启动。面板由 Edge 应用窗口呈现，窗口可以正常关闭。 |
 | TokenUsageWidget 冷启动 | 默认采集器从未运行状态启动，并在兼容的同步入口已安装时看到 Codex 同步启动。再次打开面板复用现有实例。 |
 | Monitor 旧额度采样 | 在测试数据库放入同一小时内的旧采样，启动前安装归档。让 Monitor 执行精简，核对原始采样仍能在 `provider_history_archive` 找到，并确认重复启动没有创建重复归档。 |
-| 桌面 OTA | 使用隔离的便携目录和两个测试版本，确认安装、切换、自动恢复及手动回退。核对历史、归档和正在运行的其它组件。模拟 GitHub 限流后重启面板，确认仍显示失败结果和手动重试时间。 |
+| 桌面 OTA | 使用隔离的便携目录和两个测试版本，确认检查发现新版、校验、切换、自动恢复及手动回退。核对历史、归档和正在运行的其它组件。模拟清单限流后重启面板，确认仍显示失败结果、上次成功检查时间和手动重试时间。 |
 | 用量与额度 | 旧历史、合成对账差额、采集追平、额度暂不可用分别显示预期状态。切换周、月、年和三种图表时，图表与明细使用相同的日期和来源筛选。 |
 | 发布文件 | 解压后的 README、演示、面板资源和两份许可均可用。ZIP 内容与打包名单一致。 |
 

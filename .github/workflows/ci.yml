@@ -50,9 +50,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $version = (Get-Content -Raw -LiteralPath 'VERSION').Trim()
           $archive = "AIUsageTracker-Desktop-$version-windows-x64-overlay.zip"
-          $firstHash = (Get-FileHash -Algorithm SHA256 (Join-Path $first $archive)).Hash
-          $secondHash = (Get-FileHash -Algorithm SHA256 (Join-Path $second $archive)).Hash
-          if ($firstHash -ne $secondHash) { throw 'Release archive is not reproducible' }
+          foreach ($file in @($archive, "$archive.sha256", 'update-manifest.json')) {
+            $firstHash = (Get-FileHash -Algorithm SHA256 (Join-Path $first $file)).Hash
+            $secondHash = (Get-FileHash -Algorithm SHA256 (Join-Path $second $file)).Hash
+            if ($firstHash -ne $secondHash) { throw "Release file is not reproducible: $file" }
+          }
           "archive=$archive" >> $env:GITHUB_OUTPUT
       - name: Upload Windows acceptance candidate
         if: matrix.python-version == '3.13'
@@ -63,6 +65,7 @@ jobs:
           path: |
             ${{ runner.temp }}/overlay-a/${{ steps.overlay.outputs.archive }}
             ${{ runner.temp }}/overlay-a/${{ steps.overlay.outputs.archive }}.sha256
+            ${{ runner.temp }}/overlay-a/update-manifest.json
 
   monitor-cold-start:
     name: Monitor and dashboard cold start

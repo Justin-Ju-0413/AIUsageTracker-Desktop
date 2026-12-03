@@ -823,18 +823,99 @@ def main(updates=None):
 
 # Keep the update controller in the versioned files that older launchers install.
 CHECK_INTERVAL = 24 * 60 * 60
+CHECK_CACHE_SECONDS = 60
+RELEASE_MANIFEST_ASSET = "update-manifest.json"
 BUSY_PHASES = {"checking", "downloading", "restarting"}
 CHECK_ERRORS = {
     "rate-limited": "GitHub 暂时限制了更新检查。",
     "network-error": "上次更新检查未完成，请检查网络后重试。",
     "manual-install": "当前发布包需要手动安装。",
 }
-CHECK_OUTCOMES = {"current", "available", *CHECK_ERRORS}
+SUCCESSFUL_CHECKS = {"current", "available", "manual-install"}
+CHECK_OUTCOMES = SUCCESSFUL_CHECKS | CHECK_ERRORS.keys()
+
+
+class _ReleaseManifestRedirect(urllib.request.HTTPRedirectHandler):
+    max_redirections = 4
+    max_repeats = 1
+
+    def __init__(self, latest_url):
+        self.latest_url = latest_url
+        self.version = None
+
+    def redirect_request(self, request, response, status, message, headers, newurl):
+        from ota_release import ReleaseError, _asset_url, _check_url, version_key
+
+        if request.full_url == self.latest_url:
+            version = newurl.rsplit("/", 2)[-2] if newurl.count("/") >= 2 else ""
+            try:
+                version_key(version)
+            except ValueError as error:
+                raise ReleaseError("更新清单没有跳转到正式版本。") from error
+            if newurl != _asset_url(version, RELEASE_MANIFEST_ASSET):
+                raise ReleaseError("更新清单跳转到了不受信任的地址。")
+            self.version = version
+        else:
+            _check_url(newurl, request.full_url)
+        return super().redirect_request(request, response, status, message, headers, newurl)
+
+
+class StaticReleaseSource:
+    """Read the latest public release asset and reuse the bootstrap's install checks."""
+
+    def __init__(self):
+        from ota_release import ReleaseSource
+
+        self.github = ReleaseSource()
+
+    def latest(self):
+        from ota_release import (
+            BOOTSTRAP_API, DIGEST_PATTERN, MAX_ARCHIVE_SIZE, MAX_MANIFEST_SIZE, RELEASES_URL,
+            IncompatibleRelease, ReleaseError, ReleaseSource, _read_json,
+        )
+
+        url = f"{RELEASES_URL}/latest/download/{RELEASE_MANIFEST_ASSET}"
+        redirect = _ReleaseManifestRedirect(url)
+        downloader = ReleaseSource(urllib.request.build_opener(redirect))
+        raw = downloader._download(url, MAX_MANIFEST_SIZE, missing_ok=True)
+        if raw is None:
+            # Older official releases did not include the static manifest.
+            release = self.github.latest()
+            if release is None:
+                raise ReleaseError("暂时无法确认最新正式版本。")
+            return release
+
+        manifest = _read_json(raw)
+        version = redirect.version
+        if not isinstance(manifest, dict) or version is None or manifest.get("version") != version:
+            raise ReleaseError("更新清单的版本与正式发布标签不一致。")
+        schema, bootstrap = manifest.get("schema"), manifest.get("bootstrap_api")
+        if type(schema) is not int or type(bootstrap) is not int or manifest.get("platform") != "windows-x64":
+            raise ReleaseError("更新清单的格式无效。")
+        if schema != 1 or bootstrap != BOOTSTRAP_API:
+            raise IncompatibleRelease(version)
+        digest, size = manifest.get("sha256"), manifest.get("size")
+        if (not isinstance(digest, str) or not DIGEST_PATTERN.fullmatch(digest)
+                or type(size) is not int or not 0 < size <= MAX_ARCHIVE_SIZE):
+            raise ReleaseError("更新清单中的安装包摘要或大小无效。")
+        return {"version": version, "url": f"{RELEASES_URL}/tag/{version}", "digest": digest, "size": size}
+
+    def stage(self, release, destination):
+        return self.github.stage(release, destination)
+
+
+def _check_time(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return timestamp if timestamp.tzinfo is not None else None
 
 
 class UpdateController:
     def __init__(self, root, version, nonce, port, *, handoff=False, source=None, clock=time.time):
-        from ota_release import ReleaseSource
         from ota_state import UpdateStore
 
         self.root = Path(root)
@@ -845,13 +926,13 @@ class UpdateController:
         self.handoff = handoff
         self.origin = f"http://127.0.0.1:{port}"
         self.token = secrets.token_hex(32)
-        self.source = ReleaseSource() if source is None else source
+        self.source = StaticReleaseSource() if source is None else source
         self.clock = clock
         self.lock = threading.RLock()
         self.closed = threading.Event()
         self.prefs = {
             "autoCheck": True, "lastChecked": None, "lastAttempt": 0,
-            "retryAt": 0, "checkOutcome": None, "checkedVersion": None,
+            "retryAt": 0, "checkOutcome": None, "checkedVersion": None, "lastSuccessfulCheck": None,
         }
         try:
             values = self.store.read_preferences()
@@ -865,6 +946,12 @@ class UpdateController:
                     if type(values.get(key)) is int and values[key] >= 0:
                         self.prefs[key] = values[key]
                 outcome = values.get("checkOutcome")
+                last_success = values.get("lastSuccessfulCheck")
+                if (last_success is None and isinstance(checked_version, str)
+                        and isinstance(outcome, str) and outcome in SUCCESSFUL_CHECKS):
+                    last_success = values.get("lastChecked")
+                if _check_time(last_success) is not None:
+                    self.prefs["lastSuccessfulCheck"] = last_success
                 if checked_version == self.version and isinstance(outcome, str) and outcome in CHECK_OUTCOMES:
                     self.prefs.update(checkOutcome=outcome, checkedVersion=self.version)
                 elif self.prefs["retryAt"] > 0 and (
@@ -877,6 +964,7 @@ class UpdateController:
         except (OSError, ValueError):
             pass
         self.release = None
+        self.check_cached = False
         self.phase = "idle"
         self.error = ""
 
@@ -926,6 +1014,8 @@ class UpdateController:
                 "installable": bool(release) and release.get("installable", True),
                 "autoCheck": self.prefs["autoCheck"],
                 "lastChecked": self.prefs["lastChecked"],
+                "lastSuccessfulCheck": self.prefs["lastSuccessfulCheck"],
+                "checkCached": self.check_cached,
                 "checkOutcome": outcome,
                 "retryAt": retry_at if retry_at > self.clock() else 0,
                 "phase": phase,
@@ -938,15 +1028,32 @@ class UpdateController:
         except (OSError, ValueError):
             return True
 
+    def _recent_result(self, now):
+        outcome = self.prefs["checkOutcome"]
+        last_success = self.prefs["lastSuccessfulCheck"]
+        reusable = outcome == "current" or (outcome in SUCCESSFUL_CHECKS and self.release is not None)
+        if not reusable or self.phase == "error" or last_success != self.prefs["lastChecked"]:
+            return False
+        checked_at = _check_time(last_success)
+        return (checked_at is not None
+                and timedelta(0) <= datetime.fromtimestamp(now, timezone.utc) - checked_at
+                < timedelta(seconds=CHECK_CACHE_SECONDS))
+
     def check(self, automatic=False):
         with self.lock:
-            now = int(self.clock())
+            now = self.clock()
             last_attempt = self.prefs["lastAttempt"]
             if self.busy() or (automatic and (not self.prefs["autoCheck"] or last_attempt and now < last_attempt + CHECK_INTERVAL)):
                 return False
-            if now < self.prefs["retryAt"] or (not automatic and last_attempt and now < last_attempt + 10):
+            if now < self.prefs["retryAt"]:
                 return False
-            self.prefs["lastAttempt"] = now
+            if not automatic and self._recent_result(now):
+                self.check_cached = True
+                return True
+            if not automatic and last_attempt and now < last_attempt + 10:
+                return False
+            self.check_cached = False
+            self.prefs["lastAttempt"] = int(now)
             try:
                 self.save_preferences()
             except (OSError, ValueError):
@@ -980,10 +1087,12 @@ class UpdateController:
         except (ValueError, OSError, KeyError):
             outcome = "network-error"
         with self.lock:
-            if outcome not in {"rate-limited", "network-error"}:
+            checked_at = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
+            if outcome in SUCCESSFUL_CHECKS:
                 self.release = release
+                self.prefs["lastSuccessfulCheck"] = checked_at
             self.phase, self.error = "idle", ""
-            self.prefs["lastChecked"] = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
+            self.prefs["lastChecked"] = checked_at
             self.prefs["retryAt"] = retry
             self.prefs["checkOutcome"] = outcome
             self.prefs["checkedVersion"] = self.version
