@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import sqlite3
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -700,6 +701,108 @@ def verified_records(payload, digest):
         raise LibraryError("备份内容无效，已阻止恢复和导出。") from None
 
 
+REPORT_KINDS = {"week": "周报", "month": "月报"}
+
+
+def report_windows(kind, today, count=12):
+    """Yield closed calendar periods, newest first. Weeks start on Monday."""
+    if kind not in REPORT_KINDS:
+        raise ValueError
+    boundary = today - timedelta(days=today.weekday()) if kind == "week" else today.replace(day=1)
+    for _ in range(count):
+        end = boundary - timedelta(days=1)
+        boundary = end - timedelta(days=6) if kind == "week" else end.replace(day=1)
+        yield boundary.isoformat(), end.isoformat()
+
+
+def usage_report(kind, window, previous, records):
+    first, last = window
+    days, prior, models, sources = {}, {}, {}, {}
+    cached = verified_input = verified_rows = 0
+    for (day, source, model), row in records.items():
+        tokens = row["tokens"]
+        if previous[0] <= day <= previous[1]:
+            prior[day] = prior.get(day, 0) + tokens
+        if not first <= day <= last:
+            continue
+        for group, key in ((days, day), (models, model), (sources, source)):
+            group[key] = group.get(key, 0) + tokens
+        read, incoming, outgoing = row["cached_input"], row["input"], row["output"]
+        if (None not in (read, incoming, outgoing) and incoming + outgoing == tokens
+                and 0 <= read <= incoming):
+            cached += read
+            verified_input += incoming
+            verified_rows += 1
+    if not days:
+        return None
+
+    def rank(group):
+        return [{"name": name, "tokens": value} for name, value in
+                sorted(group.items(), key=lambda item: (-item[1], item[0]))]
+
+    total = sum(days.values())
+    mean = total / len(days)
+    prior_mean = sum(prior.values()) / len(prior) if prior else None
+    peak = max(days, key=lambda day: (days[day], day))
+    positive = [value for value in days.values() if value > 0]
+    baseline = statistics.median(positive) if len(positive) >= 3 else None
+    anomalies = []
+    if baseline:
+        for day, value in sorted(days.items()):
+            if value >= 2 * baseline or value <= baseline / 2:
+                anomalies.append({"date": day, "tokens": value, "high": value > baseline})
+    return {
+        "kind": kind, "first": first, "last": last,
+        "days": (date.fromisoformat(last) - date.fromisoformat(first)).days + 1,
+        "recorded": len(days), "tokens": total, "average": mean,
+        "priorDays": len(prior), "priorAverage": prior_mean,
+        "change": mean / prior_mean - 1 if prior_mean else None,
+        "peak": {"date": peak, "tokens": days[peak]},
+        "models": rank(models), "sources": rank(sources),
+        "cached": cached if verified_rows else None, "verifiedInput": verified_input,
+        "cacheShare": cached / verified_input if verified_input else None,
+        "median": baseline, "anomalies": anomalies,
+    }
+
+
+def report_markdown(result):
+    def label(value):
+        # Keep arbitrary collector names literal even in Markdown viewers with HTML enabled.
+        return re.sub(r"([\\`*_{}\[\]()<>#+.!|~-])", r"\\\1", value.replace("&", "&amp;"))
+
+    def percent(value):
+        return f"{value:.1%}" if value is not None else "无可比数据"
+
+    overall = result["tokens"]
+    peak = result["peak"]
+    lines = [
+        f"# 本机用量{REPORT_KINDS[result['kind']]} · {result['first']} 至 {result['last']}", "",
+        f"- 合计 {overall:,} Token，有记录 {result['recorded']} / {result['days']} 天，记录日均 {result['average']:,.1f} Token。",
+        f"- 日均环比 {percent(result['change'])}，上期有记录 {result['priorDays']} 天。缺失日期不按零计算。",
+        f"- 单日峰值 {peak['date']}，共 {peak['tokens']:,} Token。",
+    ]
+    if result["cacheShare"] is not None:
+        lines.append(f"- 已核对输入 {result['verifiedInput']:,} Token，其中缓存读取 {result['cached']:,} Token，占 {percent(result['cacheShare'])}。")
+    else:
+        lines.append("- 暂无可核对缓存占比的输入数据。")
+    for field, title in (("models", "模型排行"), ("sources", "来源排行")):
+        lines.extend(["", "## " + title, ""])
+        for i, item in enumerate(result[field], 1):
+            share = f" · {item['tokens'] / overall:.1%}" if overall else ""
+            lines.append(f"{i}. {label(item['name'])} · {item['tokens']:,} Token{share}")
+    lines.extend(["", "## 用量波动", ""])
+    if result["median"] is None:
+        lines.append("正用量日期不足 3 天，暂不判断。")
+    else:
+        lines.append(f"正用量日中位数为 {result['median']:,} Token。达到两倍或不超过一半的日期列为波动日。")
+        lines.append("")
+        for item in result["anomalies"]:
+            lines.append(f"- {item['date']} · {item['tokens']:,} Token · {'偏高' if item['high'] else '偏低'}")
+        if not result["anomalies"]:
+            lines.append("无明显波动。")
+    return "\n".join(lines) + "\n"
+
+
 class HistoryLibrary:
     """Private local snapshots and reversible, missing-only recovery for a single history path."""
 
@@ -710,6 +813,7 @@ class HistoryLibrary:
         self.stop_event = threading.Event()
         self.lock = threading.RLock()
         self.problem = ""
+        self.report_problem = ""
         self.exports = Path(directory) / "exports"
         folder = Path(directory) / "history-backups"
         folder.mkdir(parents=True, exist_ok=True)
@@ -726,6 +830,10 @@ class HistoryLibrary:
                     id INTEGER PRIMARY KEY AUTOINCREMENT, snapshot INTEGER NOT NULL,
                     digest TEXT NOT NULL, payload BLOB NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS reports (
+                    kind TEXT NOT NULL, first_day TEXT NOT NULL, generated TEXT NOT NULL,
+                    digest TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY (kind, first_day)
+                );
             """)
 
     @contextmanager
@@ -740,6 +848,81 @@ class HistoryLibrary:
     def set_auto(self, enabled):
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO settings VALUES ('auto',?)", ("on" if enabled else "off",))
+
+    @staticmethod
+    def report_flags(db):
+        prefs = dict(db.execute("SELECT key,value FROM settings WHERE key IN ('week','month')"))
+        return {key: prefs.get(key) != "off" for key in REPORT_KINDS}
+
+    def automation(self, changes=None):
+        with self.connect() as db:
+            if changes is not None:
+                if (not changes or not changes.keys() <= {"auto", "week", "month"}
+                        or not all(type(v) is bool for v in changes.values())):
+                    raise ValueError
+                db.executemany("INSERT OR REPLACE INTO settings VALUES (?,?)",
+                               ((k, "on" if v else "off") for k, v in changes.items()))
+            return {"auto": self.auto_enabled(db), **self.report_flags(db)}
+
+    def make_reports(self, kind=None):
+        """Rebuild recent closed periods after late arrivals. Never replace good data on read failure."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            kinds = [kind] if kind else [key for key, enabled in self.report_flags(db).items() if enabled]
+            if not kinds:
+                return
+            records, damaged, _ = self.current(db)
+            if damaged:
+                raise LibraryError("本机历史不完整，已保留上次生成的报告。")
+            now = datetime.fromtimestamp(self.clock()).astimezone()
+            for key in kinds:
+                windows = list(report_windows(key, now.date(), 13))
+                for current, previous in zip(windows, windows[1:]):
+                    result = usage_report(key, current, previous, records)
+                    if not result:
+                        continue
+                    payload = sync_json(result).encode("utf-8")
+                    digest = library_digest(payload)
+                    db.execute("""
+                        INSERT INTO reports VALUES (?,?,?,?,?)
+                        ON CONFLICT(kind,first_day) DO UPDATE SET generated=excluded.generated,
+                            digest=excluded.digest, payload=excluded.payload
+                        WHERE reports.digest != excluded.digest OR reports.payload != excluded.payload
+                    """, (key, current[0], now.isoformat(timespec="seconds"), digest, payload))
+            self.report_problem = ""
+
+    def reports(self, kind, first=None):
+        with self.connect() as db:
+            choices = [row[0] for row in db.execute(
+                "SELECT first_day FROM reports WHERE kind=? ORDER BY first_day DESC", (kind,))]
+            selected = first or (choices[0] if choices else None)
+            result = None
+            if selected:
+                row = db.execute("SELECT generated,digest,payload FROM reports WHERE kind=? AND first_day=?",
+                                 (kind, selected)).fetchone()
+                if not row or not isinstance(row[2], bytes) or library_digest(row[2]) != row[1]:
+                    raise LibraryError("报告不可用，请重新生成。")
+                result = dict(json.loads(row[2]), generated=row[0])
+            return {"dates": choices, "report": result, "enabled": self.report_flags(db)[kind],
+                    "problem": self.report_problem}
+
+    def report_action(self, path, payload):
+        kind = payload.get("kind")
+        if not isinstance(kind, str) or kind not in REPORT_KINDS or payload.keys() - {"kind","first"}:
+            raise ValueError
+        first = payload.get("first")
+        if first is not None:
+            parse_iso_day(first)
+        if path == "/library/generate":
+            self.make_reports(kind)
+        result = self.reports(kind, first)
+        if path == "/library/report-export":
+            if not first or not result["report"]:
+                raise ValueError
+            name = self.write_export("md", lambda out: out.write(report_markdown(result["report"])),
+                                     f"usage-{kind}-{first}")
+            return {"name": name}
+        return result
 
     @staticmethod
     def layers(db):
@@ -903,20 +1086,25 @@ class HistoryLibrary:
                     if entry[field].lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")):
                         entry[field] = "'" + entry[field]
             exported.append(entry)
+        def write(stream):
+            if form == "csv":
+                writer = csv.DictWriter(stream, fieldnames=USAGE_COLUMNS + ("uncached_input",))
+                writer.writeheader()
+                writer.writerows(exported)
+            else:
+                json.dump(exported, stream, ensure_ascii=False, allow_nan=False, indent=2)
+        return {"name": self.write_export(form, write), **library_summary(rows)}
+
+    def write_export(self, form, write, prefix="ai-usage"):
         self.exports.mkdir(parents=True, exist_ok=True)
         stamp = datetime.fromtimestamp(self.clock()).strftime("%Y%m%d-%H%M%S")
-        path = self.exports / f"ai-usage-{stamp}-{secrets.token_hex(5)}.{form}"
+        path = self.exports / f"{prefix}-{stamp}-{secrets.token_hex(5)}.{form}"
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8-sig" if form == "csv" else "utf-8",
                                              newline="", dir=self.exports, delete=False) as stream:
                 temporary = Path(stream.name)
-                if form == "csv":
-                    writer = csv.DictWriter(stream, fieldnames=USAGE_COLUMNS + ("uncached_input",))
-                    writer.writeheader()
-                    writer.writerows(exported)
-                else:
-                    json.dump(exported, stream, ensure_ascii=False, allow_nan=False, indent=2)
+                write(stream)
                 stream.flush()
                 os.fsync(stream.fileno())
             if path.exists():
@@ -925,10 +1113,12 @@ class HistoryLibrary:
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
-        return {"name": path.name, **library_summary(rows)}
+        return path.name
 
     def action(self, path, payload):
         keys = payload.keys()
+        if path in ("/library/reports", "/library/generate", "/library/report-export"):
+            return self.report_action(path, payload)
         if path == "/library/backup" and not payload:
             return {"id": self.backup()}
         if path == "/library/settings" and keys == {"auto"} and type(payload["auto"]) is bool:
@@ -975,6 +1165,14 @@ class HistoryLibrary:
                     self.problem = str(exc)
                 except (OSError, sqlite3.Error, ValueError, OverflowError):
                     self.problem = "自动备份未完成，请检查本机磁盘和目录权限。"
+                if self.stop_event.is_set():
+                    break
+                try:
+                    self.make_reports()
+                except LibraryError as exc:
+                    self.report_problem = str(exc)
+                except (OSError, sqlite3.Error, ValueError, OverflowError):
+                    self.report_problem = "自动报告暂不可用，请检查本机数据目录。"
                 if self.stop_event.wait(3600):
                     break
         threading.Thread(target=worker, name="usage-backup", daemon=True).start()
