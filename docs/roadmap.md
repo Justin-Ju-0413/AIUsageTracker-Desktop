@@ -1,10 +1,10 @@
 # 后续研发计划
 
-更新于 2026-12-10。下一轮先验证同一个受邀账号能在两端看到一致的 Token 总量，并让用户在同步中断时知道面板显示的是哪一次结果。
+更新于 2026-12-12。v0.3.0 已增加离线差额核对、冲突保护与设备改名。下一步为受邀账号的真实双端联测，需另行开启。
 
 ## 起点
 
-正式版为 v0.2.2。v0.3.0 候选版位于草稿 PR #10，提交 `48860e3` 的 Windows 回归、Monitor 冷启动和数据库检查均已通过。[正式版](https://github.com/Justin-Ju-0413/AIUsageTracker-Desktop/releases/tag/v0.2.2) · [候选 PR](https://github.com/Justin-Ju-0413/AIUsageTracker-Desktop/pull/10) · [对应 CI](https://github.com/Justin-Ju-0413/AIUsageTracker-Desktop/actions/runs/47139525105)
+正式版为 [v0.2.2](https://github.com/Justin-Ju-0413/AIUsageTracker-Desktop/releases/tag/v0.2.2)。v0.3.0 候选版位于[草稿 PR #10](https://github.com/Justin-Ju-0413/AIUsageTracker-Desktop/pull/10)，以[最新提交的 CI](https://github.com/Justin-Ju-0413/AIUsageTracker-Desktop/pull/10/checks) 为准。
 
 候选版已支持 GitHub 登录入口、用户确认后上传每日 Token 汇总、按设备查看及离线读取缓存。两个隔离副本已分别读出 100 和 200 Token 的合成历史。自动化已覆盖合计、数值下修、重复提交和数据库账号隔离。真实 GitHub 登录及经私测服务同步到另一端仍待验收。[客户端回归](../tests/test_sync.py) · [数据库回归](../tests/sync_database.sql)
 
@@ -20,7 +20,7 @@
 
 验收记录随候选 PR 审阅。合并和发布分别决定，正式包继续按已有流程验证升级、回退及用量保留。[发布验收](release.md#发布验收)
 
-## P1 · 可以立即开展的离线研发
+## P1 · 已完成的离线基础回归
 
 | 顺序 | 改动位置与任务 | 验收标准 |
 | --- | --- | --- |
@@ -33,11 +33,13 @@
 
 第 2 至 4 项已在本机使用合成数据通过。年度分页在第二页中断后，35 天的明细、70 Token 合计和年度缓存时间均保留，恢复后整段更新为 105 Token。会话临期与首次请求返回 401 均只续期一次，失效提示与换号后的设备隔离也已验证。浏览器回归覆盖同步预览、开启、切换设备、查看年度缓存、断网提示、到期重试和退出。
 
-在仓库根目录运行 `python tests/test_sync.py -v` 可复现同步回归。在装有 Edge 的 Windows 上运行 `node --test tests/test_sync_ui.js` 可复现固定时钟的面板交互测试。该测试使用临时浏览器配置和本地模拟响应。[同步实现](../overlay/dashboard.py) · [同步面板](../overlay/dashboard.html) · [CI 配置](../.github/workflows/ci.yml)
+在仓库根目录运行 `python tests/test_sync.py -v` 可复现同步回归。Windows CI 用 Node.js 24 执行 `node --test tests/test_sync_ui.js`，分别要求 Edge 和 Chrome 的临时配置打开本地合成页面并回传断言结果。仅在本地单独排查一款浏览器时，将环境变量 `CHROME_PATH` 设为浏览器可执行文件的完整路径。[同步实现](../overlay/dashboard.py) · [同步面板](../overlay/dashboard.html) · [CI 配置](../.github/workflows/ci.yml)
 
-## P2 · 私测后的产品改进
+## P2 · 已完成的离线可靠性和交互改进
 
-- **定位用量差额。** 当部分历史未能上传时，先列出受影响的日期、该设备本机汇总和最近一次云端汇总，方便定位哪天需要核对。用一条发生修订冲突的合成历史验收，面板应能指出具体日期，其他日期的统计继续可读。
-- **管理设备名称。** 给测试者一个在首次同步后修改设备名称的入口。验收时在 A 端改名，B 端刷新后应只看到新名称，设备标识、历史和两端总量均保持一致。
+- **跨周期缓存**。最近 30 天与所选区间全部拉取并验证后，在一个 SQLite 事务中提交。保留独立的完整日历快照，重启后只更新近期数据也不会混用两个批次。退出后清理日历缓存。
+- **保护冲突日**。本机 80、云端 160 时，即使本机后来增加至 90，仍保留云端 160。相同总量但不同明细也保持保护。只有完整拉取到本设备当天的相同明细后才恢复自动上传。普通修正仍可将两台设备的合计从 300 下调至 280。
+- **差额定位**。`GET /sync/status` 返回 `issueCount`，开启同步后加 `?preview=1` 返回按日期倒序排列的 `issues`，包含日期、原因、本机总量、该设备云端总量、差额和缓存时间。无法核实时使用空值。无效、缺失和超限记录均保留原有云端数据。
+- **管理设备名称**。`POST /sync/rename` 只接受当前设备的 `label`，通过与开启同步相同的来源和令牌检查，返回 202 表示已在本机接收。通过 `renamePending` 区分本地保存与服务确认。离线改名仅保留最后一个名称，按账号隔离，在登录退出时清理。
 
-根据首轮私测实际遇到的问题选择 P2 项目。周、月、年视图和现有图表继续作为上述改动的回归场景。
+下一轮继续检验采集器健康、Codex 对账区间首日与全量口径的差异，以及更新清单的网络失败提示。合成测试不代表真实 GitHub 登录及独立设备联测已完成。
