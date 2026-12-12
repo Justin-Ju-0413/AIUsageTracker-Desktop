@@ -1337,28 +1337,103 @@ def sync_count(value):
     return int(number)
 
 
-def sync_snapshots(history):
+def sync_text(value, limit):
+    return (isinstance(value, str) and 1 <= len(value) <= limit
+            and not re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", value))
+
+
+def sync_measurement(row):
+    return (sync_count(row["tokens"]) is not None
+            and all(row.get(field) is None or sync_count(row[field]) is not None
+                    for field in ("input", "output")))
+
+
+def sync_digest(rows):
+    return hashlib.sha256(sync_json(rows).encode("utf-8")).hexdigest()
+
+
+def sync_snapshots(history, problems=None):
     days = history_days(history)
     today = date.today()
     snapshots = {}
+    if problems is None:
+        problems = {}
     for day, sources in days.items():
         try:
             if parse_iso_day(day) > today:
                 continue
+        except (TypeError, ValueError):
+            # Do not echo arbitrary malformed history keys to the panel.
+            problems[None] = "invalidDate"
+            continue
+        try:
+            # Validate before alias aggregation can hide a malformed component.
+            for models in sources.values():
+                for measurement in models.values():
+                    if not sync_measurement(measurement):
+                        raise ValueError("Invalid token components")
             rows = []
             for item in analytics_day_rows(sources):
-                source, model, tokens = item["source_id"], item["model"], sync_count(item["tokens"])
-                if (tokens is None or not 1 <= len(source) <= 100 or not 1 <= len(model) <= 200
-                        or any(ord(char) < 32 for char in source + model)):
+                source, model = item["source_id"], item["model"]
+                if not sync_measurement(item) or not sync_text(source, 100) or not sync_text(model, 200):
                     raise ValueError("Invalid sync measurement")
-                rows.append({"source_id": source, "model": model, "tokens": tokens,
+                rows.append({"source_id": source, "model": model, "tokens": sync_count(item["tokens"]),
                              "input": sync_count(item["input"]), "output": sync_count(item["output"])})
             if rows:
+                # The SQL validator measures jsonb::text, including separator spaces.
+                if len(rows) > 4096 or len(json.dumps(rows, ensure_ascii=False).encode()) > SYNC_BATCH_BYTES:
+                    problems[day] = "oversize"
+                    continue
                 snapshots[day] = sorted(rows, key=lambda row: (row["source_id"], row["model"]))
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            # A partial or malformed collector day must never replace a saved day.
-            continue
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            problems[day] = "invalid"
     return snapshots
+
+
+class SyncChanges:
+    """A single collector read and its per-day upload decisions."""
+
+    def __init__(self, history, receipts):
+        self.receipts = receipts
+        self.problems = {}
+        try:
+            self.rows = sync_snapshots(history, self.problems)
+        except ValueError:
+            self.rows = {}
+            self.problems[None] = "unreadable"
+        self.digests = {day: sync_digest(rows) for day, rows in self.rows.items()}
+        for day, (_, _, conflict) in receipts.items():
+            if conflict:
+                self.problems[day] = "conflict"
+            elif day not in self.rows and self.problems.get(None) != "unreadable":
+                self.problems.setdefault(day, "missing")
+        for day, digest in self.digests.items():
+            if digest != receipts.get(day, (0, None, None))[1]:
+                self.problems.setdefault(day, "pending")
+
+    def acknowledge(self, received):
+        for day, revision, accepted, conflict in received:
+            self.receipts[day] = revision, accepted, conflict
+            if conflict:
+                self.problems[day] = "conflict"
+            else:
+                self.problems.pop(day, None)
+
+    def reconcile(self, downloads, device):
+        # Only complete, freshly fetched rows for this device may release a conflict.
+        changes = []
+        for _, _, entries in downloads:
+            for item in entries:
+                day = item["day"]
+                if item["device_id"] != device or day not in self.rows:
+                    continue
+                revision, accepted, conflict = self.receipts.get(day, (0, None, None))
+                if item["rows"] == self.rows[day]:
+                    if conflict:
+                        changes.append((day, revision, self.digests[day], None))
+                elif accepted:
+                    changes.append((day, revision, None, self.digests[day]))
+        return changes
 
 
 def sync_analytics(records, span, devices, device, received_at):
@@ -1483,10 +1558,14 @@ class SyncStore:
                 "SELECT day, revision, accepted, conflict FROM uploaded WHERE owner = ?", (owner,)
             )}
 
+    @staticmethod
+    def _write_receipts(db, owner, received):
+        db.executemany("INSERT OR REPLACE INTO uploaded VALUES (?, ?, ?, ?, ?)",
+                       ((owner, *row) for row in received))
+
     def record_uploads(self, owner, received):
         with self.connect() as db:
-            db.executemany("INSERT OR REPLACE INTO uploaded VALUES (?, ?, ?, ?, ?)",
-                           ((owner, *row) for row in received))
+            self._write_receipts(db, owner, received)
 
     def catalog(self, owner):
         with self.connect() as db:
@@ -1494,10 +1573,10 @@ class SyncStore:
             received = db.execute("SELECT max(received) FROM coverage WHERE owner = ?", (owner,)).fetchone()[0]
             return devices, received
 
-    def apply_ranges(self, owner, downloads, received):
+    def apply_ranges(self, owner, downloads, received, reconciled):
         """Publish every page of this refresh together, independently of upload receipts."""
         with self.connect() as db:
-            for (start, end), devices, entries in downloads:
+            for (start, end), _, entries in downloads:
                 db.execute("DELETE FROM cloud_days WHERE owner = ? AND day BETWEEN ? AND ?",
                            (owner, start.isoformat(), end.isoformat()))
                 db.executemany("INSERT INTO cloud_days VALUES (?, ?, ?, ?)",
@@ -1506,6 +1585,7 @@ class SyncStore:
                                ((owner, (start + timedelta(days=offset)).isoformat(), received)
                                 for offset in range((end - start).days + 1)))
             self.write(db, f"catalog:{owner}", sync_json(downloads[-1][1]))
+            self._write_receipts(db, owner, reconciled)
 
     def read_range(self, owner, span, device):
         start, end = span
@@ -1855,20 +1935,14 @@ class SyncController:
         session = self._refresh_session(key)
         return self.cloud.rpc(name, body, session["access"])
 
-    def _push(self, key, device):
+    def _push(self, key, device, changes):
         with self.lock:
             owner = self._active(key)["owner"]
-        try:
-            snapshots = sync_snapshots(self.load_history())
-        except ValueError:
-            return "本机历史暂不可读。云端保留最近一次成功上传的用量。"
-        previous = self.store.uploads(owner)
         batch, hashes, size = [], {}, 0
-        conflict = any(record[2] and day not in snapshots for day, record in previous.items())
 
         def flush():
             if not batch:
-                return False
+                return
             result = self._rpc(key, "sync_push_v1", {"device": device, "snapshots": batch})
             if not isinstance(result, list) or len(result) != len(batch):
                 raise ValueError("Invalid sync receipts")
@@ -1876,37 +1950,32 @@ class SyncController:
             for item in result:
                 day, revision, accepted = item["day"], item["revision"], item["accepted"]
                 digest = hashes.pop(day)
-                if type(revision) is not int or revision < 0 or type(accepted) is not bool:
+                if (type(revision) is not int or revision < 0 or type(accepted) is not bool
+                        or (accepted and not revision)):
                     raise ValueError("Invalid sync revision")
                 acknowledged.append((day, revision, digest if accepted else None, None if accepted else digest))
             with self.lock:
                 self._active(key)
                 self.store.record_uploads(owner, acknowledged)
+                changes.acknowledge(acknowledged)
             batch.clear()
-            return any(item[3] for item in acknowledged)
 
-        for day, rows in sorted(snapshots.items()):
-            digest = hashlib.sha256(sync_json(rows).encode("utf-8")).hexdigest()
-            revision, accepted, rejected = previous.get(day, (0, None, None))
-            if digest == rejected:
-                conflict = True
+        for day, rows in sorted(changes.rows.items()):
+            if changes.problems.get(day) != "pending":
                 continue
-            if digest == accepted:
-                continue
+            revision = changes.receipts.get(day, (0, None, None))[0]
             snapshot = {"day": day, "revision": revision, "rows": rows}
             item_size = len(sync_json(snapshot).encode("utf-8")) + 1
             if item_size > SYNC_BATCH_BYTES:
-                conflict = True
+                changes.problems[day] = "oversize"
                 continue
             if len(batch) >= 31 or size + item_size > SYNC_BATCH_BYTES:
-                conflict |= flush()
+                flush()
                 size = 0
             batch.append(snapshot)
-            hashes[day] = digest
+            hashes[day] = changes.digests[day]
             size += item_size
-        if flush() or conflict:
-            return "部分本机用量暂未同步。云端保留最近一次成功上传的用量。"
-        return ""
+        flush()
 
     def _pull(self, key, span):
         start, end = span
@@ -1930,20 +1999,43 @@ class SyncController:
                                for item in device_list]
             for item in days:
                 day, device, rows = item["day"], sync_id(item["device_id"]), item["rows"]
-                if not start <= parse_iso_day(day) <= end or not isinstance(rows, list):
+                if (not start <= parse_iso_day(day) <= end or not isinstance(rows, list)
+                        or not 1 <= len(rows) <= 4096):
                     raise ValueError("Invalid cloud day")
                 if cursor and (day, device) <= cursor:
                     raise ValueError("Unordered sync page")
+                seen = set()
                 for row in rows:
-                    if (not isinstance(row["source_id"], str) or not isinstance(row["model"], str)
-                            or sync_count(row["tokens"]) is None
-                            or any(row[key] is not None and sync_count(row[key]) is None for key in ("input", "output"))):
+                    if (not isinstance(row, dict) or row.keys() != {"source_id", "model", "tokens", "input", "output"}
+                            or not sync_text(row["source_id"], 100) or not sync_text(row["model"], 200)
+                            or not sync_measurement(row) or (row["source_id"], row["model"]) in seen):
                         raise ValueError("Invalid cloud measurement")
+                    seen.add((row["source_id"], row["model"]))
+                rows.sort(key=lambda row: (row["source_id"], row["model"]))
                 cursor = day, device
                 entries.append(item)
             if len(days) < SYNC_PAGE_SIZE:
                 break
         return span, device_list, entries
+
+    @staticmethod
+    def _spans(requested, problems):
+        standard = analytics_range("", date.today())
+        spans = [standard]
+        if requested and requested[0] < standard[0]:
+            spans.append((requested[0], min(requested[1], standard[0] - timedelta(days=1))))
+        # Conflicts can predate both the overview and the selected period.
+        primary = tuple(spans)
+        extra = sorted(parse_iso_day(day) for day in problems if day is not None)
+        for day in extra:
+            if any(start <= day <= end for start, end in primary):
+                continue
+            start, end = spans[-1]
+            if (day - end).days == 1 and (day - start).days < MAX_ANALYTICS_DAYS:
+                spans[-1] = start, day
+            else:
+                spans.append((day, day))
+        return spans
 
     def synchronize(self):
         with self.lock:
@@ -1956,23 +2048,22 @@ class SyncController:
             self.phase, self.error = "syncing", ""
         try:
             device, label = self.store.identity()
+            changes = SyncChanges(self.load_history(), self.store.uploads(owner))
             if self.registered != owner:
                 self._rpc(key, "sync_register_v1", {"device": device, "label": label})
                 with self.lock:
                     self._active(key)
                     self.registered = owner
-            warning = self._push(key, device)
-            standard = analytics_range("", date.today())
-            spans = [standard]
-            if requested and requested[0] < standard[0]:
-                # Do not fetch overlapping days twice. Each RPC still spans at most 366 days.
-                spans.append((requested[0], min(requested[1], standard[0] - timedelta(days=1))))
-            downloads = [self._pull(key, span) for span in spans]
+            self._push(key, device, changes)
+            downloads = [self._pull(key, span) for span in self._spans(requested, changes.problems)]
+            reconciled = changes.reconcile(downloads, device)
             with self.lock:
                 self._active(key)
-                self.store.apply_ranges(owner, downloads, datetime.now(timezone.utc).isoformat())
+                self.store.apply_ranges(owner, downloads, datetime.now(timezone.utc).isoformat(), reconciled)
+                changes.acknowledge(reconciled)
                 self.phase = "idle"
-                self.error = warning
+                self.error = ("本机历史暂不可读，已保留云端用量。" if changes.problems.get(None) == "unreadable"
+                              else "部分本机用量暂未同步，已保留云端用量。" if changes.problems else "")
                 self.retry_at, self.failures = 0, 0
         except (AttributeError, KeyError, OSError, TypeError, ValueError, sqlite3.Error, SyncRequestError) as error:
             with self.lock:

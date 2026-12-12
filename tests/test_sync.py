@@ -202,7 +202,7 @@ class SyncTests(unittest.TestCase):
         self.assertIsNone(a.store.read_range(OWNER, SPAN, "all"))
         self.assertEqual(a.store.identity()[0], original_id)
 
-    def test_conflicting_old_payload_is_not_blindly_retried(self):
+    def test_conflict_survives_edits_restart_and_equal_totals_until_all_fields_match(self):
         local = source(100)
         a = self.controller(local)
         self.sign_in(a, "A")
@@ -216,8 +216,67 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.tokens(a), 160)
         self.assertEqual(self.cloud.calls.count("sync_push_v1"), 2)
         local["days"][DAY]["codex"]["fixture"]["tokens"] = 90
+        a.stop()
+        a = self.controller(local, db_path=a.store.path)
+        self.assertIsNone(a.range)
         a.synchronize()
-        self.assertEqual(self.tokens(a), 90)
+        self.assertEqual(self.tokens(a), 160)
+        self.assertTrue(a.store.uploads(OWNER)[DAY][2])
+        local["days"][DAY]["codex"]["fixture"].update(tokens=160, input=100)
+        a.synchronize()
+        self.assertTrue(a.store.uploads(OWNER)[DAY][2])
+        local["days"][DAY] = source(160)["days"][DAY]
+        self.cloud.offline = True
+        a.synchronize()
+        self.assertTrue(a.store.uploads(OWNER)[DAY][2])
+        self.cloud.offline, a.retry_at = False, 0
+        a.synchronize()
+        self.assertEqual(self.cloud.calls.count("sync_push_v1"), 2)
+        self.assertIsNone(a.store.uploads(OWNER)[DAY][2])
+        self.assertFalse(a.status()["error"])
+        local["days"][DAY] = source(120)["days"][DAY]
+        a.synchronize()
+        self.assertEqual(self.tokens(a), 120)
+        self.assertEqual(self.cloud.days[DAY, identifier][0], 3)
+
+    def test_invalid_and_oversized_days_never_replace_cloud_or_block_other_days(self):
+        local = source(100)
+        a = self.controller(local)
+        self.sign_in(a, "One")
+        a.synchronize()
+        device = a.store.identity()[0]
+        for index, damaged in enumerate((
+            {}, {"codex": {"broken": {}}}, {"codex": {"bad": {"tokens": -1}}},
+            {"codex": {"bad": {"tokens": 42, "output": "unknown"}}},
+            {"codex": {str(i): {"tokens": 1} for i in range(4097)}},
+            {"codex": {str(i) + "a" * 180: {"tokens": 1} for i in range(1100)}},
+        )):
+            with self.subTest(case=index):
+                local["days"][DAY] = damaged
+                local["days"]["2026-01-01"] = source(index)["days"][DAY]
+                a.synchronize()
+                self.assertTrue(a.status()["error"])
+                self.assertEqual(a.status()["phase"], "idle")
+                self.assertEqual(self.tokens(a), 100)
+                self.assertEqual(self.cloud.days["2026-01-01", device][1][0]["tokens"], index)
+        local.clear()
+        a.synchronize()
+        self.assertIn("不可读", a.status()["error"])
+        self.assertEqual(self.tokens(a), 100)
+
+    def test_malformed_download_cannot_replace_cache_or_resolve_a_conflict(self):
+        local = source(10)
+        a = self.controller(local)
+        self.sign_in(a, "A")
+        a.synchronize()
+        device = a.store.identity()[0]
+        rows = dashboard.sync_snapshots(source(20))[DAY]
+        self.cloud.days[DAY, device] = 2, rows + rows
+        local["days"][DAY] = source(15)["days"][DAY]
+        a.synchronize()
+        self.assertEqual(a.status()["phase"], "offline")
+        self.assertEqual(self.tokens(a), 10)
+        self.assertTrue(a.store.uploads(OWNER)[DAY][2])
 
     def test_year_view_reads_all_pages_and_preserves_unrecorded_days(self):
         day = date(2025, 12, 20)
