@@ -1537,6 +1537,10 @@ class SyncNoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class SyncLoginExpired(SyncRequestError):
+    """The provider rejected this client's refresh credential."""
+
+
 class SyncCloud:
     def __init__(self, url, key, opener=None):
         if (not isinstance(url, str) or not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", url)
@@ -1819,7 +1823,13 @@ class SyncController:
     def _refresh_session(self, owner):
         with self.lock:
             old = self._active(owner)
-        session = self.parse_session(self.cloud.refresh(old["refresh"]), owner)
+        try:
+            response = self.cloud.refresh(old["refresh"])
+        except SyncRequestError as error:
+            if error.status in (400, 401, 403):
+                raise SyncLoginExpired(error.status) from error
+            raise
+        session = self.parse_session(response, owner)
         with self.lock:
             if self._active(owner) is not old:
                 raise SyncRequestError(409)
@@ -1960,10 +1970,12 @@ class SyncController:
                 if not self.session or self.session["owner"] != owner or self.closed.is_set():
                     return
                 status = getattr(error, "status", None)
-                if status in (400, 401, 403):
+                if isinstance(error, SyncLoginExpired):
+                    self.phase, self.error = "attention", "登录已失效，请退出同步后重新使用 GitHub 登录。"
+                elif status in (400, 401, 403):
                     self.phase, self.error = "attention", "同步服务拒绝了请求，请核对邀请和登录状态。"
                 else:
-                    self.phase, self.error = "offline", "同步暂时失败，正在保留上次读取的结果。"
+                    self.phase, self.error = "offline", "同步暂时失败，面板将在等待后重试。"
                 self.failures += 1
                 delay = min(300, 15 * 2 ** min(self.failures, 5))
                 self.retry_at = math.ceil(time.time()) + max(delay, getattr(error, "retry_after", 0))

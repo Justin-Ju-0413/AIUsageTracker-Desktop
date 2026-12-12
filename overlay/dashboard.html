@@ -268,6 +268,8 @@ button.pie-key:hover {background:var(--wash)}
     <form method="dialog"><button class="control" aria-label="关闭用量同步">关闭</button></form>
   </header>
   <p id="sync-state" role="status">读取同步状态…</p>
+  <p id="sync-received" class="minor" hidden></p>
+  <p id="sync-retry" class="minor" hidden></p>
   <div id="sync-preview" class="update-confirmation" hidden>
     <p id="sync-dates"></p>
     <p class="minor">上传设备、日期、来源、模型和 Token 汇总。每台设备请使用独立采集的历史。</p>
@@ -415,7 +417,7 @@ function fillMetrics() {
   byId('stamp').title = state.updated ? '面板读取于 '+state.today+' '+state.updated : '读取时间未知';
   const collected = timeLabel(state.historyUpdatedAt);
   const cloudView = usageScope !== 'local';
-  const age = cloudView ? '上次同步' : '历史采集';
+  const age = cloudView ? '近期用量同步' : '历史采集';
   byId('history-stamp').textContent = collected ? age+'于 '+collected : age+'时间未知';
   byId('history-stamp').title = collected ? age+'时间 '+state.historyUpdatedAt : age+'时间未知';
 
@@ -459,8 +461,9 @@ function updatePeriodControls() {
     next.disabled = shift(state.calendarMode,range.start,1) > state.today;
   }
   const failed = !!key && state.calendarFailure === key, available = !!loadedCalendar();
-  const message = failed ? (available ? '周期刷新失败，显示上次取得的数据。' : '暂时无法读取此周期的用量。') :
-    (range && !available ? '读取此周期的用量…' : '');
+  const rangeTime = usageScope !== 'local' && timeLabel(loadedCalendar()?.historyUpdatedAt);
+  const message = [failed ? (available ? '周期刷新失败，显示上次取得的数据。' : '暂时无法读取此周期的用量。') :
+    (range && !available ? '读取此周期的用量…' : ''), rangeTime ? '此周期缓存于 '+rangeTime : ''].filter(Boolean).join(' ');
   byId('calendar-message').hidden = !message;
   status('calendar-status',message);
   byId('calendar-retry').hidden = !failed;
@@ -912,9 +915,16 @@ function renderSync() {
   }
   const message = snapshot.phase === 'signing-in' ? '请在系统浏览器完成 GitHub 登录。'
     : snapshot.phase === 'syncing' ? '正在同步用量…'
+    : snapshot.phase === 'offline' || snapshot.phase === 'attention'
+      ? (snapshot.receivedAt ? '同步中断，可查看已缓存的云端用量。' : '同步中断，尚无云端缓存。')
     : snapshot.enabled ? '用量同步已开启。'
     : snapshot.signedIn ? '已登录。请确认本机用量的上传范围。' : '同步已关闭。';
   byId('sync-state').textContent = message;
+  const received = snapshot.enabled && timeLabel(snapshot.receivedAt);
+  status('sync-received', snapshot.enabled ? (received ? '最近成功拉取于 '+received : '尚未成功拉取用量。') : '');
+  const retry = snapshot.retryAt * 1000;
+  status('sync-retry', snapshot.enabled && retry > Date.now()
+    ? '最早可重试时间 '+new Date(retry).toLocaleString('zh-CN',{hour12:false}) : '');
   status('sync-error',snapshot.error || '');
   const devices = Array.isArray(snapshot.devices) ? snapshot.devices : [];
   const list = byId('sync-devices');
@@ -948,7 +958,9 @@ async function refreshSync() {
     readingSync = false;
     if (syncStatus?.configured) {
       const active = byId('sync-dialog').open || usageScope !== 'local';
-      syncTimer = setTimeout(refreshSync, active ? 3000 : 30000);
+      const retryIn = syncStatus.retryAt * 1000 - Date.now();
+      const interval = active ? 3000 : 30000;
+      syncTimer = setTimeout(refreshSync, retryIn > 0 ? Math.min(interval,retryIn) : interval);
     }
   }
 }
@@ -1005,7 +1017,7 @@ async function refreshCalendar() {
     }
     const next = normalize(data,range);
     preserveView(()=>{
-      state.calendarData={key,days:next.days};
+      state.calendarData={key,days:next.days,historyUpdatedAt:next.historyUpdatedAt};
       if (state.day && !activeBucket()) clearPeriodSelection();
       drawAnalyticViews();
     });

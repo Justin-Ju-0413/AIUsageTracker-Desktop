@@ -37,8 +37,8 @@ jobs:
           if (-not $script.Success) { throw 'Dashboard script was not found' }
           $script.Groups[1].Value | node --check -
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Test charts and update controls
-        run: node --test tests/test_usage_charts.js tests/test_update_ui.js
+      - name: Test charts, update controls and the sync panel
+        run: node --test tests/test_usage_charts.js tests/test_update_ui.js tests/test_sync_ui.js
       - name: Check release archive reproducibility
         id: overlay
         run: |

@@ -11,6 +11,7 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "overlay"))
@@ -25,11 +26,14 @@ OWNER = "05bc9a53-998f-43e8-9a80-fddf696ad6fd"
 class PilotService:
     """One authenticated account with independent device snapshots."""
 
-    def __init__(self):
+    def __init__(self, owner=OWNER, access="fixture-access"):
+        self.owner = owner
+        self.access = access
         self.days = {}
         self.devices = {}
         self.calls = []
         self.offline = False
+        self.drop_next_push_receipt = False
         self.exchanges = []
 
     def authorization_url(self, callback, challenge):
@@ -38,22 +42,33 @@ class PilotService:
 
     def exchange(self, code, verifier):
         self.exchanges.append((code, verifier))
-        return {"user": {"id": OWNER}, "access_token": "fixture-access",
+        return {"user": {"id": self.owner}, "access_token": self.access,
                 "refresh_token": "fixture-refresh", "expires_in": 3600}
+
+    def refresh(self, token):
+        assert token == "fixture-refresh"
+        self.access = "renewed-access"
+        return {"user": {"id": self.owner}, "access_token": self.access,
+                "refresh_token": "renewed-refresh", "expires_in": 3600}
 
     def logout(self, access):
         pass
 
     def rpc(self, name, payload, access):
-        assert access == "fixture-access"
         self.calls.append(name)
+        if access != self.access:
+            raise dashboard.SyncRequestError(401)
         if self.offline:
             raise dashboard.SyncRequestError(503)
         if name == "sync_register_v1":
             self.devices[payload["device"]] = payload["label"]
             return None
         if name == "sync_push_v1":
-            return self.push(payload)
+            receipts = self.push(payload)
+            if self.drop_next_push_receipt:
+                self.drop_next_push_receipt = False
+                raise dashboard.SyncRequestError()
+            return receipts
         if name != "sync_pull_v1":
             raise AssertionError(name)
         cursor = (payload["after_day"] or "", payload["after_device"] or "")
@@ -95,8 +110,8 @@ class SyncTests(unittest.TestCase):
         self.path = Path(path.name)
         self.cloud = PilotService()
 
-    def controller(self, history, *, origin="http://127.0.0.1:8765", browser=None):
-        cache = dashboard.SyncStore(self.path / f"{uuid4()}.sqlite3", protect=lambda value, encrypt: value)
+    def controller(self, history, *, origin="http://127.0.0.1:8765", browser=None, db_path=None):
+        cache = dashboard.SyncStore(db_path or self.path / f"{uuid4()}.sqlite3", protect=lambda value, encrypt: value)
         return dashboard.SyncController(cache, self.cloud, origin, lambda: history, browser or (lambda url: True))
 
     def sign_in(self, controller, label):
@@ -128,6 +143,38 @@ class SyncTests(unittest.TestCase):
         self.assertIsNone(a.analytics(SPAN, "all")["days"][0]["rows"][0]["input"])
         a.synchronize()
         self.assertEqual(self.cloud.calls.count("sync_push_v1"), 3)
+
+    def test_restart_replays_committed_upload_after_lost_receipt(self):
+        db_path = self.path / "client.sqlite3"
+        client = self.controller(source(100), db_path=db_path)
+        self.sign_in(client, "Pilot PC")
+        device, _ = client.store.identity()
+        expected_days = {(DAY, device): (1, dashboard.sync_snapshots(source(100))[DAY])}
+
+        self.cloud.drop_next_push_receipt = True
+        client.synchronize()
+        self.assertEqual(self.cloud.days, expected_days)
+        self.assertEqual(self.cloud.calls.count("sync_push_v1"), 1)
+        self.assertEqual(client.status()["phase"], "offline")
+        self.assertEqual(client.store.uploads(OWNER), {})
+        client.stop()
+
+        restarted = self.controller(source(100), db_path=db_path)
+        self.assertTrue(restarted.enabled)
+        self.assertEqual(restarted.store.identity()[0], device)
+        restarted.range = SPAN
+        restarted.synchronize()
+        self.assertEqual(self.cloud.calls.count("sync_push_v1"), 2)
+        self.assertEqual(self.cloud.days, expected_days)
+        revision, accepted_hash, conflict = restarted.store.uploads(OWNER)[DAY]
+        self.assertEqual(revision, 1)
+        self.assertTrue(accepted_hash)
+        self.assertIsNone(conflict)
+        self.assertEqual(self.tokens(restarted), 100)
+
+        restarted.synchronize()
+        self.assertEqual(self.cloud.calls.count("sync_push_v1"), 2)
+        self.assertEqual(self.tokens(restarted), 100)
 
     def test_offline_range_keeps_cache_and_recovered_connection_pushes_changes(self):
         local = source(100)
@@ -189,6 +236,85 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(sum(row["tokens"] for item in view["days"] for row in item["rows"]), 70)
         self.assertEqual(view["history_start"], (day - timedelta(days=34)).isoformat())
         self.assertGreaterEqual(self.cloud.calls.count("sync_pull_v1"), 4)
+
+        for models in history["days"].values():
+            models["codex"]["fixture"]["tokens"] = 3
+        read_page = self.cloud.rpc
+        page_sizes = []
+
+        def interrupt_second_page(name, payload, access):
+            if name == "sync_pull_v1" and payload["first_day"] == span[0].isoformat():
+                if payload["after_day"]:
+                    raise dashboard.SyncRequestError(503)
+                page = read_page(name, payload, access)
+                self.assertTrue(all(day["rows"][0]["tokens"] == 3 for day in page["days"]))
+                page_sizes.append(len(page["days"]))
+                return page
+            return read_page(name, payload, access)
+
+        with patch.object(self.cloud, "rpc", side_effect=interrupt_second_page):
+            controller.synchronize()
+        self.assertEqual(page_sizes, [dashboard.SYNC_PAGE_SIZE])
+        self.assertEqual(controller.status()["phase"], "offline")
+        cached = controller.analytics(span, "all")
+        self.assertEqual(cached["days"], view["days"])
+        self.assertEqual(cached["history_updated_at"], view["history_updated_at"])
+
+        with patch("dashboard.time.time", return_value=controller.retry_at + 1):
+            controller.synchronize()
+        recovered = controller.analytics(span, "all")
+        self.assertEqual(controller.status()["phase"], "idle")
+        self.assertEqual([row["tokens"] for day in recovered["days"] for row in day["rows"]], [3] * 35)
+        self.assertGreater(recovered["history_updated_at"], cached["history_updated_at"])
+
+    def test_session_renews_once_and_survives_restart(self):
+        for near_expiry in (True, False):
+            with self.subTest(near_expiry=near_expiry):
+                self.cloud = PilotService(access="expired-on-server" if not near_expiry else "fixture-access")
+                client = self.controller(source(100))
+                self.sign_in(client, "Pilot")
+                if near_expiry:
+                    client.session["expires"] = time.time() + 10
+                with patch.object(self.cloud, "refresh", wraps=self.cloud.refresh) as refresh:
+                    client.synchronize()
+                    self.assertEqual(self.tokens(client), 100)
+                    register_calls = self.cloud.calls.count("sync_register_v1")
+                    self.assertEqual(register_calls, 1 if near_expiry else 2)
+                    client.stop()
+                    restored = self.controller(source(100), db_path=client.store.path)
+                    self.assertEqual(restored.session["refresh"], "renewed-refresh")
+                    restored.synchronize()
+                    self.assertEqual(restored.status()["phase"], "idle")
+                    refresh.assert_called_once_with("fixture-refresh")
+
+    def test_invalid_refresh_then_switch_account_clears_cached_devices_and_usage(self):
+        client = self.controller(source(100))
+        self.sign_in(client, "Account A")
+        client.synchronize()
+        self.assertEqual(self.tokens(client), 100)
+        client.session["expires"] = 0
+        with patch.object(self.cloud, "refresh", side_effect=dashboard.SyncRequestError(400)):
+            client.synchronize()
+        self.assertEqual(client.status()["phase"], "attention")
+        self.assertIn("重新", client.status()["error"])
+        self.assertEqual(self.tokens(client), 100)
+        client.logout()
+        self.assertIsNone(client.store.read_range(OWNER, SPAN, "all"))
+        self.assertEqual(client.status()["devices"], [])
+
+        self.cloud = PilotService(owner=str(uuid4()), access="account-b-access")
+        browser = []
+        client = self.controller(source(40), db_path=client.store.path, browser=lambda url: not browser.append(url))
+        self.assertTrue(client.login())
+        ticket = parse_qs(urlsplit(browser[0]).query)["ticket"][0]
+        _, cookie = client.authorize(ticket)
+        self.assertTrue(client.complete_login("fixture-valid-code", cookie))
+        self.assertTrue(client.enable("Account B"))
+        self.assertEqual(client.status()["devices"], [])
+        self.assertIsNone(client.analytics(SPAN, "all"))
+        client.synchronize()
+        self.assertEqual(self.tokens(client), 40)
+        self.assertEqual([device["label"] for device in client.status()["devices"]], ["Account B"])
 
     def test_loopback_login_uses_single_use_ticket_cookie_and_explicit_consent(self):
         browser = []
