@@ -267,6 +267,59 @@ class SyncTests(unittest.TestCase):
         self.assertEqual([row["tokens"] for day in recovered["days"] for row in day["rows"]], [3] * 35)
         self.assertGreater(recovered["history_updated_at"], cached["history_updated_at"])
 
+    def test_interrupted_period_keeps_overlapping_recent_days_and_receipts(self):
+        today = date.today()
+        span = today - timedelta(days=59), today
+        recent = dashboard.analytics_range("", today)
+        history = {"days": {(today - timedelta(days=i)).isoformat(): source(2)["days"][DAY]
+                            for i in range(60)}}
+        client = self.controller(history)
+        self.sign_in(client, "Overlap")
+        client.range = span
+        client.synchronize()
+        before = [client.store.read_range(OWNER, window, "all") for window in (span, recent)]
+        self.assertEqual(sum(rows[0]["tokens"] for _, _, rows in before[0][0]), 120)
+        for values in history["days"].values():
+            values["codex"]["fixture"]["tokens"] = 3
+        read = self.cloud.rpc
+
+        def interrupt(name, payload, access):
+            if (name == "sync_pull_v1" and payload["first_day"] == span[0].isoformat()
+                    and payload["after_day"]):
+                raise dashboard.SyncRequestError(503)
+            return read(name, payload, access)
+
+        with patch.object(self.cloud, "rpc", side_effect=interrupt):
+            client.synchronize()
+        self.assertEqual(client.status()["phase"], "offline")
+        self.assertEqual([client.store.read_range(OWNER, window, "all") for window in (span, recent)], before)
+        self.assertEqual({r[0] for r in client.store.uploads(OWNER).values()}, {2})
+        pushes = self.cloud.calls.count("sync_push_v1")
+        client.retry_at = 0
+        client.synchronize()
+        self.assertEqual(self.cloud.calls.count("sync_push_v1"), pushes)
+        self.assertEqual(sum(row["tokens"] for d in client.analytics(span, "all")["days"] for row in d["rows"]), 180)
+        self.assertEqual(client.analytics(span, "all")["history_updated_at"],
+                         client.analytics(recent, "all")["history_updated_at"])
+
+    def test_late_pull_cannot_repopulate_cache_after_logout_and_same_account_login(self):
+        client = self.controller(source(100))
+        self.sign_in(client, "First")
+        read = self.cloud.rpc
+
+        def switch_session(name, payload, access):
+            page = read(name, payload, access)
+            if name == "sync_pull_v1" and payload["first_day"] == DAY:
+                client.logout()
+                self.sign_in(client, "Second")
+            return page
+
+        with patch.object(self.cloud, "rpc", side_effect=switch_session):
+            client.synchronize()
+        self.assertEqual(client.status()["devices"], [])
+        self.assertIsNone(client.store.read_range(OWNER, SPAN, "all"))
+        self.assertEqual(client.status()["phase"], "idle")
+
     def test_session_renews_once_and_survives_restart(self):
         for near_expiry in (True, False):
             with self.subTest(near_expiry=near_expiry):

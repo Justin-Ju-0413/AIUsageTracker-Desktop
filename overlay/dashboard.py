@@ -1494,17 +1494,18 @@ class SyncStore:
             received = db.execute("SELECT max(received) FROM coverage WHERE owner = ?", (owner,)).fetchone()[0]
             return devices, received
 
-    def apply_range(self, owner, span, devices, entries, received):
-        start, end = span
+    def apply_ranges(self, owner, downloads, received):
+        """Publish every page of this refresh together, independently of upload receipts."""
         with self.connect() as db:
-            db.execute("DELETE FROM cloud_days WHERE owner = ? AND day BETWEEN ? AND ?",
-                       (owner, start.isoformat(), end.isoformat()))
-            db.executemany("INSERT INTO cloud_days VALUES (?, ?, ?, ?)",
-                           ((owner, row["day"], row["device_id"], sync_json(row["rows"])) for row in entries))
-            db.executemany("INSERT OR REPLACE INTO coverage VALUES (?, ?, ?)",
-                           ((owner, (start + timedelta(days=offset)).isoformat(), received)
-                            for offset in range((end - start).days + 1)))
-            self.write(db, f"catalog:{owner}", sync_json(devices))
+            for (start, end), devices, entries in downloads:
+                db.execute("DELETE FROM cloud_days WHERE owner = ? AND day BETWEEN ? AND ?",
+                           (owner, start.isoformat(), end.isoformat()))
+                db.executemany("INSERT INTO cloud_days VALUES (?, ?, ?, ?)",
+                               ((owner, row["day"], row["device_id"], sync_json(row["rows"])) for row in entries))
+                db.executemany("INSERT OR REPLACE INTO coverage VALUES (?, ?, ?)",
+                               ((owner, (start + timedelta(days=offset)).isoformat(), received)
+                                for offset in range((end - start).days + 1)))
+            self.write(db, f"catalog:{owner}", sync_json(downloads[-1][1]))
 
     def read_range(self, owner, span, device):
         start, end = span
@@ -1603,6 +1604,8 @@ class SyncController:
         self.closed = threading.Event()
         self.pending = None
         self.registered = None
+        # Session refresh preserves this identity. Signing out invalidates even same-owner requests.
+        self.session_key = object()
         self.range = None
         self.error = ""
         self.phase = "idle"
@@ -1775,6 +1778,7 @@ class SyncController:
                 return True
             old = self.session
             self.store.clear_session(old["owner"])
+            self.session_key = object()
             self.session, self.enabled, self.pending = None, False, None
             self.registered, self.range = None, None
             self.retry_at, self.failures = 0, 0
@@ -1815,43 +1819,45 @@ class SyncController:
         records, devices, received_at = result
         return sync_analytics(records, span, devices, device, received_at)
 
-    def _active(self, owner):
-        if not self.session or not self.enabled or self.session["owner"] != owner or self.closed.is_set():
+    def _active(self, key):
+        if not self.session or not self.enabled or self.session_key is not key or self.closed.is_set():
             raise SyncRequestError(409)
         return self.session
 
-    def _refresh_session(self, owner):
+    def _refresh_session(self, key):
         with self.lock:
-            old = self._active(owner)
+            old = self._active(key)
         try:
             response = self.cloud.refresh(old["refresh"])
         except SyncRequestError as error:
             if error.status in (400, 401, 403):
                 raise SyncLoginExpired(error.status) from error
             raise
-        session = self.parse_session(response, owner)
+        session = self.parse_session(response, old["owner"])
         with self.lock:
-            if self._active(owner) is not old:
+            if self._active(key) is not old:
                 raise SyncRequestError(409)
             self.store.save_session(session, True)
             self.session = session
         return session
 
-    def _rpc(self, owner, name, body):
+    def _rpc(self, key, name, body):
         with self.lock:
-            session = self._active(owner)
+            session = self._active(key)
         refreshed = session["expires"] < time.time() + 30
         if refreshed:
-            session = self._refresh_session(owner)
+            session = self._refresh_session(key)
         try:
             return self.cloud.rpc(name, body, session["access"])
         except SyncRequestError as error:
             if error.status != 401 or refreshed:
                 raise
-        session = self._refresh_session(owner)
+        session = self._refresh_session(key)
         return self.cloud.rpc(name, body, session["access"])
 
-    def _push(self, owner, device):
+    def _push(self, key, device):
+        with self.lock:
+            owner = self._active(key)["owner"]
         try:
             snapshots = sync_snapshots(self.load_history())
         except ValueError:
@@ -1863,7 +1869,7 @@ class SyncController:
         def flush():
             if not batch:
                 return False
-            result = self._rpc(owner, "sync_push_v1", {"device": device, "snapshots": batch})
+            result = self._rpc(key, "sync_push_v1", {"device": device, "snapshots": batch})
             if not isinstance(result, list) or len(result) != len(batch):
                 raise ValueError("Invalid sync receipts")
             acknowledged = []
@@ -1874,7 +1880,7 @@ class SyncController:
                     raise ValueError("Invalid sync revision")
                 acknowledged.append((day, revision, digest if accepted else None, None if accepted else digest))
             with self.lock:
-                self._active(owner)
+                self._active(key)
                 self.store.record_uploads(owner, acknowledged)
             batch.clear()
             return any(item[3] for item in acknowledged)
@@ -1902,13 +1908,13 @@ class SyncController:
             return "部分本机用量暂未同步。云端保留最近一次成功上传的用量。"
         return ""
 
-    def _pull(self, owner, span):
+    def _pull(self, key, span):
         start, end = span
         cursor = None
         entries = []
         device_list = None
         while True:
-            page = self._rpc(owner, "sync_pull_v1", {
+            page = self._rpc(key, "sync_pull_v1", {
                 "first_day": start.isoformat(), "last_day": end.isoformat(),
                 "after_day": cursor[0] if cursor else None, "after_device": cursor[1] if cursor else None,
             })
@@ -1937,37 +1943,40 @@ class SyncController:
                 entries.append(item)
             if len(days) < SYNC_PAGE_SIZE:
                 break
-        with self.lock:
-            self._active(owner)
-            self.store.apply_range(owner, span, device_list, entries, datetime.now(timezone.utc).isoformat())
+        return span, device_list, entries
 
     def synchronize(self):
         with self.lock:
-            if not self.enabled or not self.session or time.time() < self.retry_at or self.closed.is_set():
+            if (not self.enabled or not self.session or self.phase == "syncing"
+                    or time.time() < self.retry_at or self.closed.is_set()):
                 return
             owner = self.session["owner"]
+            key = self.session_key
             requested = self.range
             self.phase, self.error = "syncing", ""
         try:
             device, label = self.store.identity()
             if self.registered != owner:
-                self._rpc(owner, "sync_register_v1", {"device": device, "label": label})
+                self._rpc(key, "sync_register_v1", {"device": device, "label": label})
                 with self.lock:
-                    self._active(owner)
+                    self._active(key)
                     self.registered = owner
-            warning = self._push(owner, device)
+            warning = self._push(key, device)
             standard = analytics_range("", date.today())
-            self._pull(owner, standard)
-            if requested and requested != standard:
-                self._pull(owner, requested)
+            spans = [standard]
+            if requested and requested[0] < standard[0]:
+                # Do not fetch overlapping days twice. Each RPC still spans at most 366 days.
+                spans.append((requested[0], min(requested[1], standard[0] - timedelta(days=1))))
+            downloads = [self._pull(key, span) for span in spans]
             with self.lock:
-                self._active(owner)
+                self._active(key)
+                self.store.apply_ranges(owner, downloads, datetime.now(timezone.utc).isoformat())
                 self.phase = "idle"
                 self.error = warning
                 self.retry_at, self.failures = 0, 0
         except (AttributeError, KeyError, OSError, TypeError, ValueError, sqlite3.Error, SyncRequestError) as error:
             with self.lock:
-                if not self.session or self.session["owner"] != owner or self.closed.is_set():
+                if self.session_key is not key or not self.session or self.closed.is_set():
                     return
                 status = getattr(error, "status", None)
                 if isinstance(error, SyncLoginExpired):
