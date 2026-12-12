@@ -92,6 +92,21 @@ class UpdateApiTests(unittest.TestCase):
         self.assertEqual(self.request(), (200, {"enabled": False}))
         self.assertEqual(self.post("check")[0], 404)
 
+    def test_rejected_post_with_separately_sent_body_returns_json_without_parsing(self):
+        client = HTTPConnection("127.0.0.1", self.port, timeout=3)
+        self.addCleanup(client.close)
+        with patch.object(Handler, "action_payload", side_effect=AssertionError("parsed a rejected request")):
+            client.putrequest("POST", "/updates/check")
+            client.putheader("Content-Type", "application/json")
+            client.putheader("Content-Length", "2")
+            client.endheaders()
+            time.sleep(.025)
+            client.send(b"{}")
+            response = client.getresponse()
+            self.assertEqual(response.status, 403)
+            self.assertIn("error", json.load(response))
+        self.source.latest.assert_not_called()
+
     def test_preferences_persist_and_automatic_checks_are_daily(self):
         self.assertIsNone(self.request()[1]["checkOutcome"])
         self.assertEqual(self.post("settings", {"autoCheck": False})[0], 202)

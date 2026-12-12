@@ -15,6 +15,7 @@ from ota_release import BOOTSTRAP_API, MANIFEST_NAME, RUNTIME_REQUIRED, version_
 
 FILES = (
     "LICENSE",
+    "CHANGELOG.md",
     "README.md",
     "docs/assets/dashboard-demo.png",
     "docs/release.md",

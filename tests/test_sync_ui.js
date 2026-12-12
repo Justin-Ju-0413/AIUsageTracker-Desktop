@@ -20,7 +20,7 @@ function installFixture() {
       differences:[{date:'2026-12-08',history_tokens:200,report_tokens:300},
         {date:'2026-12-07',history_tokens:0,report_tokens:null},
         {date:'2026-12-06',history_tokens:10,report_tokens:10}]}},
-    status: {configured:true, signedIn:false, enabled:false, phase:'idle', devices:[], token:'fixture'},
+    status: {configured:false, signedIn:false, enabled:false, phase:'idle', devices:[], token:'fixture'},
     library:{token:'local-fixture',auto:true,backups:[{id:7,kind:'auto',created:'2026-12-09T03:00:00Z',valid:false}]},
     prefs:{token:'preferences',pinned:false,config:{history:'fixture.json',tool:'',timezone:'Asia/Shanghai',enabled:false},
       automation:{auto:true,week:true,month:true},zones:['Asia/Shanghai','UTC']},
@@ -163,6 +163,7 @@ async function exercisePanel() {
     document.querySelector('[data-chart="'+name+'"]').click();
     await settle();
   };
+  check(el('sync-entry').hidden && el('sync-scope').hidden && !f.posts.length, 'local release exposed sync');
   await click('settings-entry');
   await click('prefs-auto-tab');
   await click('prefs-week');
@@ -283,6 +284,10 @@ async function exercisePanel() {
   await refreshUsage();
   check(diag('today').includes('未启用') && diag('feed').includes('文件末尾') && el('status-usage').hidden,
     'unconfigured offline comparison or recovery');
+  check(el('sync-entry').hidden && el('sync-scope').hidden && !f.posts.length, 'reload exposed sync');
+  // Exercise the retained pilot UI only behind an explicitly simulated controller.
+  f.status.configured=true;
+  await refreshSync();
   await click('sync-entry');
   await click('sync-login');
   check(!el('sync-preview').hidden && el('sync-dates').textContent.includes('2026-12-10'), 'missing preview');

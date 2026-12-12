@@ -210,6 +210,7 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
                             return True
 
                         self.assertTrue(request("/settings/status")["pinned"])
+                        self.assertEqual(request("/sync/status"), {"configured": False})
                         self.assertTrue(ota._wait_for(has_reports, 5))
                     version, nonce = self.apply(store, port, identities, BASELINE, nonce, rollback=True)
                     self.assertEqual(version, BASELINE)

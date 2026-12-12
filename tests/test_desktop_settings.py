@@ -102,12 +102,32 @@ class SettingsTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt","Windows sync profiles")
     def test_sync_store_and_reader_are_bound_to_the_selected_source(self):
         with patch.dict(os.environ,{"LOCALAPPDATA":str(self.root/"private")}):
-            a=app.SyncController.configured("http://127.0.0.1:8765",str(self.original))
-            b=app.SyncController.configured("http://127.0.0.1:8765",str(self.other))
+            cloud = Mock(url="https://pilot.example")
+            a=app.SyncController.configured("http://127.0.0.1:8765",str(self.original),cloud=cloud)
+            b=app.SyncController.configured("http://127.0.0.1:8765",str(self.other),cloud=cloud)
             self.assertNotEqual(a.store.path,b.store.path)
             self.assertNotEqual(a.store.identity()[0],b.store.identity()[0])
             self.assertNotEqual(a.load_history(),b.load_history())
             self.assertFalse(a.enabled or b.enabled)
+
+    def test_local_release_does_not_open_a_previous_pilot_session_or_connect_on_reload(self):
+        private = self.root / "profile" / "AIUsageTracker"
+        pilot = private / "sync" / "old-session.sqlite3"
+        pilot.parent.mkdir(parents=True)
+        pilot.write_bytes(b"preserved pilot fixture")
+        with patch.dict(os.environ, {"LOCALAPPDATA":str(private.parent)}), \
+                patch.object(app.SyncController,"configured",side_effect=AssertionError("pilot enabled")), \
+                patch.object(app,"SyncCloud",side_effect=AssertionError("cloud created")):
+            prefs = app.DesktopSettings(private, self.settings.origin, True, picker=self.picker, env={})
+            try:
+                self.assertIsNone(prefs.current.sync)
+                choice = prefs.pick("history")
+                prefs.save(dict(self.body,history=choice["choice"]))
+                self.assertIsNone(prefs.current.sync)
+            finally:
+                prefs.current.close()
+        self.assertEqual(list(pilot.parent.iterdir()),[pilot])
+        self.assertEqual(pilot.read_bytes(),b"preserved pilot fixture")
 
     def test_source_change_requires_signed_out_and_no_login_in_progress(self):
         prefs=self.settings
@@ -172,6 +192,11 @@ class SettingsTests(unittest.TestCase):
                 client.close()
 
         self.assertEqual(request("/settings/status",Origin="https://foreign.example")[0],403)
+        self.assertEqual(request("/sync/status"),(200,{"configured":False}))
+        for route in ("login","enable","now","rename","logout"):
+            self.assertEqual(request("/sync/"+route,{})[0],403)
+        self.assertEqual(request("/sync/auth/callback?code=fixture")[0],403)
+        self.assertEqual(request("/sync/analytics")[0],403)
         self.assertEqual(request("/settings/select",{"field":"tool","path":"fake"})[0],400)
         self.assertEqual(request("/settings/select",{"field":"tool"},**{"X-Settings-Token":"bad"})[0],403)
         self.picker.assert_not_called()

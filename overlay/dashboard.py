@@ -1310,9 +1310,9 @@ class DataProfile:
             except (OSError, ValueError, sqlite3.Error):
                 self.library_error = True
                 log("本机用量备份目录无法初始化")
-        self.sync = reuse_sync
-        if managed and self.sync is None:
-            self.sync = SyncController.configured(origin, self.history_path)
+        # The public desktop never opens a pilot store, including one left by an
+        # earlier build. The offline fixtures inject their own controller.
+        self.sync = reuse_sync if managed else None
 
     def start(self, start_sync=True):
         if self.codex_checker:
@@ -1508,6 +1508,20 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _json(self, obj, status=200):
+        if self.command == "POST" and status in (403, 404) and not getattr(self, "_read_body", False):
+            # On Windows, closing with an unread body can reset the connection before
+            # the client sees the rejection. Discard only a bounded, fixed-size body.
+            length = self.headers.get("Content-Length", "")
+            if (not self.headers.get("Transfer-Encoding") and re.fullmatch(r"[0-9]{1,4}", length)
+                    and 0 < int(length) <= 4096):
+                timeout = self.connection.gettimeout()
+                try:
+                    self.connection.settimeout(0.25)
+                    self.rfile.read1(int(length))
+                except OSError:
+                    pass
+                finally:
+                    self.connection.settimeout(timeout)
         body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1537,6 +1551,7 @@ class Handler(BaseHTTPRequestHandler):
         if (not 1 <= length <= limit or self.headers.get("Transfer-Encoding") or
                 self.headers.get_content_type() != "application/json"):
             raise ValueError
+        self._read_body = True
         payload = json.loads(self.rfile.read(length))
         if not isinstance(payload, dict):
             raise ValueError
@@ -2390,8 +2405,6 @@ SYNC_INTERVAL = 300
 SYNC_BATCH_BYTES = 256 * 1024
 SYNC_PAGE_SIZE = 16
 SYNC_TOKEN_MAX = (1 << 53) - 1
-SYNC_PROJECT_URL = "https://qzaaewmirvfhspapaqou.supabase.co"
-SYNC_PUBLISHABLE_KEY = "sb_publishable_3szZeApogMx-PaO0PwHgkg_01QADMah"
 
 
 def sync_json(value):
@@ -2866,13 +2879,12 @@ class SyncController:
             self.issues = SyncChanges(self.load_history(), self.store.uploads(self.session["owner"])).issues()
 
     @classmethod
-    def configured(cls, origin, history_path=None):
+    def configured(cls, origin, history_path=None, *, cloud):
         if os.name != "nt" or not os.environ.get("LOCALAPPDATA"):
             return None
         directory = Path(os.environ["LOCALAPPDATA"]) / "AIUsageTracker" / "sync"
         try:
             directory.mkdir(parents=True, exist_ok=True)
-            cloud = SyncCloud(SYNC_PROJECT_URL, SYNC_PUBLISHABLE_KEY)
             project = hashlib.sha256(cloud.url.encode("ascii")).hexdigest()[:16]
             if history_path and os.path.normcase(os.path.abspath(history_path)) != os.path.normcase(os.path.abspath(DEFAULT_HISTORY)):
                 project += "-" + library_digest(os.path.normcase(os.path.abspath(history_path)).encode("utf-8"))[:24]
