@@ -8,6 +8,7 @@ Serves a static HTML shell plus /data.json and /analytics.json on 127.0.0.1:8765
 Run it detached; it keeps itself alive and refreshes the feed on every request.
 """
 import base64
+import csv
 import errno
 import hashlib
 import hmac
@@ -19,6 +20,7 @@ import secrets
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -607,6 +609,373 @@ def win_close():
     return ok
 
 
+class LibraryError(Exception):
+    """A safe, local-only explanation suitable for the data dialog."""
+
+
+USAGE_COLUMNS = ("date", "source_id", "model", "tokens", "input", "output", "cached_input")
+
+
+def usage_key(row):
+    return row["date"], row["source_id"], row["model"]
+
+
+def library_records(history, cache):
+    """Extract only measurements. Never archive collector checkpoints, events, quota or sessions."""
+    try:
+        days = history_days(history)
+    except ValueError:
+        return {}, True
+    records, damaged = {}, False
+    today = date.today()
+    for day, sources in days.items():
+        try:
+            if parse_iso_day(day) > today or not isinstance(sources, dict):
+                raise ValueError
+        except (TypeError, ValueError):
+            damaged = True
+            continue
+        valid = {}
+        for source, models in sources.items():
+            if not sync_text(source, 100) or not isinstance(models, dict):
+                damaged = True
+                continue
+            for model, item in models.items():
+                if (not isinstance(model, str) or not sync_text(canon_model(model) or "(未命名)", 200)
+                        or not isinstance(item, dict) or "tokens" not in item or not sync_measurement(item)):
+                    damaged = True
+                    continue
+                valid.setdefault(source, {})[model] = item
+        for row in analytics_day_rows(valid):
+            if not sync_measurement(row):
+                damaged = True
+                continue
+            record = {key: row[key] for key in ("source_id", "model")}
+            record.update({key: sync_count(row[key]) for key in ("tokens", "input", "output")})
+            record.update(date=day, cached_input=None)
+            if row["source_id"] == "codex":
+                match = cache.get((day, row["model"]))
+                if (match and match[0] == row["tokens"] and 0 <= match[1] <= row["tokens"]
+                        and (row["input"] is None or match[1] <= row["input"])):
+                    record["cached_input"] = match[1]
+            records[usage_key(record)] = record
+    return records, damaged
+
+
+def library_summary(records):
+    days = {key[0] for key in records}
+    return {"days": len(days), "rows": len(records), "first": min(days, default=None),
+            "last": max(days, default=None), "tokens": sum(r["tokens"] for r in records.values())}
+
+
+def library_bytes(records):
+    return sync_json([records[key] for key in sorted(records)]).encode("utf-8")
+
+
+def library_digest(payload):
+    return hashlib.sha256(payload).hexdigest()
+
+
+def verified_records(payload, digest):
+    if not isinstance(payload, bytes) or library_digest(payload) != digest:
+        raise LibraryError("备份校验失败，已阻止恢复和导出。")
+    try:
+        rows = json.loads(payload)
+        if not isinstance(rows, list) or not rows:
+            raise ValueError
+        result = {}
+        for row in rows:
+            if (not isinstance(row, dict) or row.keys() != set(USAGE_COLUMNS)
+                    or not sync_text(row["source_id"], 100) or not sync_text(row["model"], 200)
+                    or not sync_measurement(row) or usage_key(row) in result):
+                raise ValueError
+            parse_iso_day(row["date"])
+            cached = row["cached_input"]
+            if cached is not None and (row["source_id"] != "codex" or sync_count(cached) is None
+                                       or cached > row["tokens"] or row["input"] is not None and cached > row["input"]):
+                raise ValueError
+            result[usage_key(row)] = row
+        return result
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise LibraryError("备份内容无效，已阻止恢复和导出。") from None
+
+
+class HistoryLibrary:
+    """Private local snapshots and reversible, missing-only recovery for a single history path."""
+
+    def __init__(self, directory, history_path, origin, load=read_history, cache=None, clock=time.time):
+        self.origin, self.load, self.clock = origin, load, clock
+        self.cache = cache or (lambda: {})
+        self.token = secrets.token_hex(32)
+        self.stop_event = threading.Event()
+        self.lock = threading.RLock()
+        self.problem = ""
+        self.exports = Path(directory) / "exports"
+        folder = Path(directory) / "history-backups"
+        folder.mkdir(parents=True, exist_ok=True)
+        source = os.path.normcase(os.path.abspath(history_path)).encode("utf-8")
+        self.path = folder / ("usage-v1-" + library_digest(source)[:24] + ".sqlite3")
+        with self.connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT NOT NULL, kind TEXT NOT NULL,
+                    digest TEXT NOT NULL, payload BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS recovery (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, snapshot INTEGER NOT NULL,
+                    digest TEXT NOT NULL, payload BLOB NOT NULL
+                );
+            """)
+
+    @contextmanager
+    def connect(self):
+        with self.lock, closing(sqlite3.connect(self.path, timeout=3)) as db, db:
+            yield db
+
+    @staticmethod
+    def auto_enabled(db):
+        return db.execute("SELECT value FROM settings WHERE key='auto'").fetchone() != ("off",)
+
+    def set_auto(self, enabled):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('auto',?)", ("on" if enabled else "off",))
+
+    @staticmethod
+    def layers(db):
+        rows, last = {}, None
+        for last, payload, digest in db.execute("SELECT id,payload,digest FROM recovery ORDER BY id"):
+            for key, row in verified_records(payload, digest).items():
+                rows.setdefault(key, row)
+        return rows, last
+
+    def current(self, db):
+        rows, damaged = library_records(self.load(), self.cache())
+        recovered, last = self.layers(db)
+        for key, row in recovered.items():
+            rows.setdefault(key, row)
+        return rows, damaged, last
+
+    def view(self, history, snapshot):
+        # Recovery is a local overlay only. The collector and cloud uploader still
+        # operate on the original data. A live row always wins, including zero.
+        with self.connect() as db:
+            recovered, _ = self.layers(db)
+        if not recovered:
+            return history, snapshot, 0
+        check, cache = snapshot or (None, {})
+        live, damaged = library_records(history, cache)
+        added = recovered.keys() - live.keys()
+        if not added and not damaged:
+            return history, snapshot, 0
+        effective = {**recovered, **live}
+        merged, breakdown = {}, dict(cache)
+        for key, row in effective.items():
+            day, source, model = key
+            merged.setdefault(day, {}).setdefault(source, {})[model] = row
+            if key in added and source == "codex":
+                breakdown.pop((day, model), None)
+                if row["cached_input"] is not None:
+                    breakdown[day, model] = row["tokens"], row["cached_input"]
+        result = dict(history) if isinstance(history, dict) else {}
+        result.pop("_error", None)
+        result["days"] = merged
+        if damaged:
+            result["_partial_source"] = True
+        return result, (check, breakdown), len(added)
+
+    def backup(self, automatic=False):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if automatic and not self.auto_enabled(db):
+                return None
+            rows, damaged, _ = self.current(db)
+            if damaged:
+                raise LibraryError("原历史不可读或有异常记录，已暂停创建备份。现有备份不受影响。")
+            if not rows:
+                raise LibraryError("暂无可备份的本机用量。")
+            payload = library_bytes(rows)
+            digest = library_digest(payload)
+            newest = db.execute("SELECT digest,payload FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()
+            if automatic and newest == (digest, payload):
+                self.problem = ""
+                return None
+            created = datetime.fromtimestamp(self.clock()).astimezone().isoformat(timespec="seconds")
+            cursor = db.execute("INSERT INTO snapshots(created,kind,digest,payload) VALUES(?,?,?,?)",
+                                (created, "auto" if automatic else "manual", digest, payload))
+            if automatic:
+                # Manual snapshots and those referenced by an active restore never expire.
+                db.execute("""
+                    DELETE FROM snapshots WHERE kind='auto'
+                    AND id NOT IN (SELECT id FROM snapshots WHERE kind='auto' ORDER BY id DESC LIMIT 24)
+                    AND id NOT IN (SELECT max(id) FROM snapshots WHERE kind='auto'
+                                   GROUP BY substr(created,1,10) ORDER BY max(id) DESC LIMIT 30)
+                    AND id NOT IN (SELECT snapshot FROM recovery)
+                """)
+            self.problem = ""
+            return cursor.lastrowid
+
+    @staticmethod
+    def snapshot(db, identifier):
+        item = db.execute("SELECT payload,digest FROM snapshots WHERE id=?", (identifier,)).fetchone()
+        if not item:
+            raise LibraryError("备份不存在，请刷新列表。")
+        return verified_records(*item)
+
+    def status(self):
+        with self.connect() as db:
+            backups = []
+            for number, created, kind, digest, payload in db.execute(
+                    "SELECT id,created,kind,digest,payload FROM snapshots ORDER BY id DESC"):
+                meta = {"id": number, "created": created, "kind": kind, "valid": True}
+                try:
+                    meta.update(library_summary(verified_records(payload, digest)))
+                except LibraryError:
+                    meta["valid"] = False
+                backups.append(meta)
+            last = db.execute("SELECT max(id) FROM recovery").fetchone()[0]
+            return {"token": self.token, "auto": self.auto_enabled(db), "backups": backups,
+                    "lastRecovery": last, "problem": self.problem}
+
+    def preview(self, identifier, expected=None):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE" if expected is not None else "BEGIN")
+            backup = self.snapshot(db, identifier)
+            rows, damaged, last = self.current(db)
+            missing = {k: backup[k] for k in backup.keys() - rows.keys()}
+            fields = ("tokens", "input", "output")
+            changed = sum(any(rows[k][f] != backup[k][f] for f in fields) for k in backup.keys() & rows.keys())
+            stamp = library_digest(library_bytes(rows) + library_bytes(backup) +
+                                   sync_json([identifier, damaged, last]).encode())
+            if expected is not None:
+                if stamp != expected:
+                    raise LibraryError("本机记录或备份已经变化，请重新预览。")
+                if not missing:
+                    raise LibraryError("没有需要补齐的记录。")
+                data = library_bytes(missing)
+                db.execute("INSERT INTO recovery(snapshot,digest,payload) VALUES(?,?,?)",
+                           (identifier, library_digest(data), data))
+            return {"id": identifier, "stamp": stamp, "add": library_summary(missing),
+                    "conflicts": changed, "damaged": damaged, "keep": len(rows),
+                    "dates": sorted({key[0] for key in missing}, reverse=True)[:5]}
+
+    def undo(self, identifier):
+        with self.connect() as db:
+            cursor = db.execute("DELETE FROM recovery WHERE id=? AND id=(SELECT max(id) FROM recovery)",
+                                (identifier,))
+            if not cursor.rowcount:
+                raise LibraryError("恢复记录已变化，请刷新后重试。")
+
+    def export(self, form, selection):
+        if form not in ("csv", "json") or not isinstance(selection, dict):
+            raise ValueError
+        with self.connect() as db:
+            if selection.keys() == {"backup"}:
+                identifier = selection["backup"]
+                if type(identifier) is not int or not 0 < identifier < 2**63:
+                    raise ValueError
+                rows = self.snapshot(db, identifier)
+            else:
+                rows, damaged, _ = self.current(db)
+                if damaged:
+                    raise LibraryError("当前历史不完整，请从校验通过的备份导出。")
+                if selection:
+                    if selection.keys() != {"start", "end", "source", "model"}:
+                        raise ValueError
+                    start, end, source, model = (selection[k] for k in ("start", "end", "source", "model"))
+                    if (not all(isinstance(v, str) for v in (start, end, source, model))
+                            or not parse_iso_day(start) <= parse_iso_day(end) <= date.today()):
+                        raise ValueError
+                    rows = {key: row for key, row in rows.items() if start <= key[0] <= end
+                            and (not source or key[1] == source) and (not model or key[2] == model)}
+        if not rows:
+            raise LibraryError("所选范围没有可导出的记录。")
+        exported = []
+        for key in sorted(rows):
+            row = rows[key]
+            entry = {column: row[column] for column in USAGE_COLUMNS}
+            cached, incoming, outgoing = row["cached_input"], row["input"], row["output"]
+            entry["uncached_input"] = (incoming - cached if None not in (cached, incoming, outgoing)
+                                       and incoming + outgoing == row["tokens"] else None)
+            if form == "csv":
+                # Avoid interpreting untrusted source or model names as spreadsheet formulas.
+                for field in ("source_id", "model"):
+                    if entry[field].lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")):
+                        entry[field] = "'" + entry[field]
+            exported.append(entry)
+        self.exports.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.fromtimestamp(self.clock()).strftime("%Y%m%d-%H%M%S")
+        path = self.exports / f"ai-usage-{stamp}-{secrets.token_hex(5)}.{form}"
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8-sig" if form == "csv" else "utf-8",
+                                             newline="", dir=self.exports, delete=False) as stream:
+                temporary = Path(stream.name)
+                if form == "csv":
+                    writer = csv.DictWriter(stream, fieldnames=USAGE_COLUMNS + ("uncached_input",))
+                    writer.writeheader()
+                    writer.writerows(exported)
+                else:
+                    json.dump(exported, stream, ensure_ascii=False, allow_nan=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if path.exists():
+                raise LibraryError("文件名冲突，请重试。")
+            temporary.rename(path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return {"name": path.name, **library_summary(rows)}
+
+    def action(self, path, payload):
+        keys = payload.keys()
+        if path == "/library/backup" and not payload:
+            return {"id": self.backup()}
+        if path == "/library/settings" and keys == {"auto"} and type(payload["auto"]) is bool:
+            self.set_auto(payload["auto"])
+            return {"ok": True}
+        if path == "/library/export" and keys == {"format", "selection"}:
+            return self.export(payload["format"], payload["selection"])
+        if path == "/library/open" and not payload and os.name == "nt":
+            if not self.exports.is_dir():
+                raise LibraryError("尚未创建导出目录。")
+            os.startfile(self.exports)
+            return {"ok": True}
+        identifier = payload.get("id")
+        if type(identifier) is int and 0 < identifier < 2**63:
+            if path == "/library/preview" and keys == {"id"}:
+                return self.preview(identifier)
+            if (path == "/library/restore" and keys == {"id", "stamp"} and isinstance(payload["stamp"], str)
+                    and re.fullmatch("[0-9a-f]{64}", payload["stamp"])):
+                return self.preview(identifier, payload["stamp"])
+            if path == "/library/undo" and keys == {"id"}:
+                self.undo(identifier)
+                return {"ok": True}
+        raise ValueError
+
+    def allowed(self, handler, write):
+        origin = handler.headers.get("Origin")
+        if handler.client_address[0] != "127.0.0.1" or handler.headers.get("Host") != self.origin.removeprefix("http://"):
+            return False
+        if not write:
+            return origin in (None, self.origin)
+        token = handler.headers.get("X-Library-Token", "").encode("utf-8")
+        return origin == self.origin and hmac.compare_digest(token, self.token.encode("ascii"))
+
+    def start(self):
+        def worker():
+            while not self.stop_event.is_set():
+                try:
+                    self.backup(automatic=True)
+                except LibraryError as exc:
+                    self.problem = str(exc)
+                except (OSError, sqlite3.Error, ValueError, OverflowError):
+                    self.problem = "自动备份未完成，请检查本机磁盘和目录权限。"
+                if self.stop_event.wait(3600):
+                    break
+        threading.Thread(target=worker, name="usage-backup", daemon=True).start()
+
+
 class Handler(BaseHTTPRequestHandler):
     window_controls = True
 
@@ -651,15 +1020,42 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "更新进程身份无效。"}, 403)
         return self._json({"error": "找不到更新接口。"}, 404)
 
-    def action_payload(self):
+    def action_payload(self, limit=1024):
         length = int(self.headers.get("Content-Length", "0"))
-        if (not 1 <= length <= 1024 or self.headers.get("Transfer-Encoding") or
+        if (not 1 <= length <= limit or self.headers.get("Transfer-Encoding") or
                 self.headers.get_content_type() != "application/json"):
             raise ValueError
         payload = json.loads(self.rfile.read(length))
         if not isinstance(payload, dict):
             raise ValueError
         return payload
+
+    def library_request(self, path, write=False):
+        library = getattr(self.server, "library", None)
+        if not library or (not write and path != "/library/status"):
+            return self._json({"error": "本机数据中心不可用。"}, 404)
+        if not library.allowed(self, write):
+            return self._json({"error": "本机数据请求来源无效，请刷新面板。"}, 403)
+        try:
+            result = library.action(path, self.action_payload(4096)) if write else library.status()
+        except LibraryError as exc:
+            return self._json({"error": str(exc)}, 409)
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            return self._json({"error": "请求格式无效。"}, 400)
+        except (OSError, sqlite3.Error):
+            return self._json({"error": "无法访问本机数据目录，请检查磁盘空间与访问权限。"}, 503)
+        return self._json(result)
+
+    def local_view(self, snapshot):
+        history = self.load_history()
+        library = getattr(self.server, "library", None)
+        if library:
+            try:
+                return library.view(history, snapshot)
+            except (LibraryError, sqlite3.Error, OSError):
+                library.problem = "恢复记录暂不可读，仅显示采集器原始用量。"
+                return history, snapshot, None
+        return history, snapshot, 0
 
     def sync_redirect(self, location, cookie):
         self.send_response(303)
@@ -755,6 +1151,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         updates = getattr(self.server, "updates", None)
         path = self.path
+        if path.startswith("/library/"):
+            return self.library_request(path, write=True)
         if path.startswith("/sync/"):
             return self.sync_post(path)
         if updates is None or not path.startswith("/updates/"):
@@ -788,6 +1186,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         path, _, query = self.path.partition("?")
+        if path.startswith("/library/"):
+            return self.library_request(self.path)
         if path.startswith("/updates/"):
             return self.update_get(path)
         if path.startswith("/sync/"):
@@ -804,11 +1204,13 @@ class Handler(BaseHTTPRequestHandler):
                     "error": "统计日期范围无效", "window_controls": self.window_controls,
                 }, status=400)
             history = None
+            library_enabled = bool(getattr(self.server, "library", None))
             try:
-                history = self.load_history()
+                snapshot = self.get_codex_snapshot(now.date().isoformat())
+                history, snapshot, recovered = self.local_view(snapshot)
                 payload = build_analytics_payload(
                     history, now=now,
-                    codex_snapshot=self.get_codex_snapshot(now.date().isoformat()),
+                    codex_snapshot=snapshot,
                     window_controls=self.window_controls,
                     date_range=date_range,
                 )
@@ -816,10 +1218,13 @@ class Handler(BaseHTTPRequestHandler):
                 reason = history.get("_error") if isinstance(history, dict) else None
                 return self._json({
                     "error": "用量记录暂时无法读取", "window_controls": self.window_controls,
+                    "library_enabled": library_enabled,
                     "collector": {"state": reason if reason in ("missing", "unreadable") else "invalid"},
                 }, status=503)
             if not query:
                 payload["collector"] = collector_status(history, now)
+                payload.update(library_enabled=library_enabled, recovered_rows=recovered,
+                               partial_source=history.get("_partial_source") is True)
             return self._json(payload)
 
         if self.window_controls and path != "/data.json":
@@ -845,7 +1250,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
 
         if path == "/data.json":
-            return self._json(build_payload(self.load_history(), self.load_quotas()))
+            return self._json(build_payload(self.local_view(None)[0], self.load_quotas()))
 
         asset_path, content_type = {
             "/logo.png": (LOGO_PATH, "image/png"),
@@ -967,6 +1372,18 @@ def main(updates=None):
             server.codex_checker = checker
             checker.start()
 
+        library = None
+        if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+            try:
+                library = HistoryLibrary(
+                    Path(os.environ["LOCALAPPDATA"]) / "AIUsageTracker", HISTORY, f"http://127.0.0.1:{port}",
+                    cache=lambda: checker.snapshot(date.today().isoformat())[1] if checker else {},
+                )
+                server.library = library
+                library.start()
+            except (OSError, ValueError, sqlite3.Error):
+                log("本机用量备份目录无法初始化")
+
         log("dashboard listening on http://127.0.0.1:%d" % port)
         if updates is None or not updates.handoff:
             threading.Thread(target=guard_collector_window, daemon=True).start()
@@ -980,6 +1397,8 @@ def main(updates=None):
             pass
         finally:
             server.server_close()
+            if library is not None:
+                library.stop_event.set()
             if updates is not None:
                 updates.stop()
             if sync is not None:
