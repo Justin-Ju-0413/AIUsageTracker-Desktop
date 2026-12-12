@@ -51,6 +51,11 @@ function installFixture() {
         days.push({date:new Date(t).toISOString().slice(0,10),has_records:false,rows:[]});
       }
       if (pathname === '/sync/analytics') f.devicesRead.push(searchParams.get('device'));
+      if (pathname === '/sync/analytics' && start && f.pendingCalendar) {
+        f.pendingCalendar = false;
+        s.receivedAt = new Date(f.now).toISOString();
+        return Response.json({pending:true},{status:202});
+      }
       data = {today, days, window_controls:false, history_start:'2025-01-01',
         history_updated_at:start ? f.annual : f.recent};
     } else if (pathname === '/data.json') data = {quotas:[]};
@@ -81,7 +86,10 @@ async function exercisePanel() {
   await select('sync-device','device-b');
   check(f.devicesRead.includes('device-b'), 'missing device request');
   el('sync-dialog').close();
+  f.pendingCalendar = true;
   await select('period-mode','year');
+  check(!f.pendingCalendar && el('calendar-status').textContent.includes('读取'), 'missing first download');
+  await new Promise(resolve => setTimeout(resolve,750));
   check(el('calendar-status').textContent.includes(timeLabel(f.annual)), 'wrong annual cache timestamp');
   await click('sync-entry');
   Object.assign(f.status,{phase:'offline',receivedAt:null});

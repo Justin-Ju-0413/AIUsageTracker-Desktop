@@ -578,7 +578,10 @@ class SyncTests(unittest.TestCase):
 
     def test_loopback_login_uses_single_use_ticket_cookie_and_explicit_consent(self):
         browser = []
-        server = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
+        class BrowserHandler(dashboard.Handler):
+            window_controls = False
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), BrowserHandler)
         origin = f"http://127.0.0.1:{server.server_port}"
         controller = self.controller(source(100), origin=origin, browser=lambda url: not browser.append(url))
         server.sync = controller
@@ -633,6 +636,10 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(result["label"], "笔记本")
         self.assertTrue(result["renamePending"])
         self.assertEqual(self.cloud.calls, [])
+        controller.synchronize()
+        status, _, body = request("/sync/analytics?device=all")
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["window_controls"])
 
     @unittest.skipUnless(os.name == "nt", "Windows DPAPI")
     def test_profile_protection_is_reversible_without_plaintext_storage(self):

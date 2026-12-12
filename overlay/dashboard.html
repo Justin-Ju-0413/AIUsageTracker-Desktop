@@ -891,6 +891,13 @@ function usageUrl(params = new URLSearchParams()) {
   return (usageScope === 'local' ? '/analytics.json' : '/sync/analytics') + (query ? '?' + query : '');
 }
 
+function checkPendingSync() {
+  // A switch from the local view can leave the 30-second idle timer running.
+  if (usageScope === 'local' || syncRequest) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(refreshSync,500);
+}
+
 function chooseDevice(scope) {
   if (usageScope === scope) return;
   usageScope = scope;
@@ -918,6 +925,7 @@ function chooseDevice(scope) {
     byId('more').hidden=true;
     byId('details-list').replaceChildren(element('p','empty','正在读取所选设备的用量…'));
   });
+  checkPendingSync();
   refreshUsage();
 }
 
@@ -1132,7 +1140,7 @@ async function refreshCalendar() {
     const data = await readJSON(usageUrl(params),null,request.abort);
     if (calendarRequest !== request || calendarKey(calendarPeriod()) !== key) return;
     if (data.pending) {
-      preserveView(()=>{state.calendarData=null;fillChart();fillDetails();});
+      checkPendingSync();
       return;
     }
     const next = normalize(data,range);
@@ -1157,6 +1165,7 @@ async function refreshUsage() {
     if (usageRequest !== request) return;
     if (data.pending) {
       status('status-usage','所选设备的用量等待云端同步。');
+      checkPendingSync();
       return;
     }
     const next=normalize(data);

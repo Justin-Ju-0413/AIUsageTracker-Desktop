@@ -640,7 +640,10 @@ class Handler(BaseHTTPRequestHandler):
                     sync_id(device)
                 span = analytics_range(urlencode({key: values[0] for key, values in params.items()}), date.today())
                 result = sync.analytics(span, device)
-                return self._json(result) if result is not None else self._json({"pending": True}, 202)
+                if result is None:
+                    return self._json({"pending": True}, 202)
+                result["window_controls"] = self.window_controls
+                return self._json(result)
             if path == "/sync/auth/start":
                 tickets = parse_qs(query, strict_parsing=True, max_num_fields=1).get("ticket", [])
                 if len(tickets) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{43}", tickets[0]):
