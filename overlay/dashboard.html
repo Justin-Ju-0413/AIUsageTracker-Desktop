@@ -142,6 +142,18 @@ button.pie-key:hover {background:var(--wash)}
 .sync-label {display:grid;gap:4px;font-size:12px;margin-top:8px}
 .sync-label input {width:100%;font:inherit}
 .sync-devices {padding-left:18px;margin:8px 0 0;font-size:12px;overflow-wrap:anywhere}
+#sync-entry.has-issues::after {content:"";display:inline-block;margin-left:4px;width:6px;height:6px;border-radius:50%;background:var(--clay);vertical-align:middle}
+.sync-issues {border-block:1px solid var(--rule);margin-top:10px;padding-block:8px;font-size:12px}
+.sync-issues summary {color:var(--amber);font-weight:650;cursor:pointer}
+.sync-issues ul {list-style:none;margin:0;padding:0;max-height:min(35vh,270px);overflow:auto}
+.sync-issues li {padding:8px 3px 6px 0;font-variant-numeric:tabular-nums}
+.sync-issues li + li {border-top:1px solid var(--rule)}
+.sync-issues .line {flex-wrap:wrap;gap:2px 6px}
+.sync-issues .line span {color:var(--clay)}
+.sync-issues dl {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:4px 0}
+.sync-issues dt {color:var(--soft);font-size:11px}
+.sync-issues dd {margin:0;overflow-wrap:anywhere;font-weight:600}
+.sync-issues .minor {margin-top:4px}
 @media(max-width:375px){
   main{padding-inline:11px}.grab{padding-inline:10px}
   .dates button{padding-inline:6px}#source-filter{max-width:40%}
@@ -270,6 +282,13 @@ button.pie-key:hover {background:var(--wash)}
   <p id="sync-state" role="status">读取同步状态…</p>
   <p id="sync-received" class="minor" hidden></p>
   <p id="sync-retry" class="minor" hidden></p>
+  <details id="sync-issues" class="sync-issues" hidden>
+    <summary id="sync-issue-count"></summary>
+    <p class="minor">对比本机与这台设备的云端记录。差额为本机减云端，单位为 Token。</p>
+    <ul id="sync-issue-list" aria-label="待核对用量"></ul>
+    <button type="button" id="sync-show-all" aria-expanded="false" aria-controls="sync-issue-list" class="more" hidden>查看全部</button>
+    <p id="sync-conflict-note" class="minor" hidden>冲突日已暂停上传。来源、模型和用量明细与云端完全一致后自动恢复。</p>
+  </details>
   <div id="sync-preview" class="update-confirmation" hidden>
     <p id="sync-dates"></p>
     <p class="minor">上传设备、日期、来源、模型和 Token 汇总。每台设备请使用独立采集的历史。</p>
@@ -334,7 +353,7 @@ let usageRequest = null;
 let usageScope = 'local';
 let syncStatus = null;
 let syncAction = false;
-let readingSync = false;
+let syncRequest = null;
 let syncTimer = 0;
 const amount = rows => rows.reduce((sum, row) => sum + row.tokens, 0);
 function normalize(data, range) {
@@ -888,8 +907,54 @@ function chooseDevice(scope) {
   refreshUsage();
 }
 
+const issueReasons = {
+  conflict:'修订冲突', pending:'等待上传', invalid:'本机记录异常', missing:'本机记录缺失',
+  invalidDate:'日期格式异常', unreadable:'历史文件无法读取', oversize:'单日记录超限'
+};
+function renderIssues(snapshot) {
+  const box = byId('sync-issues'), list = byId('sync-issue-list'), more = byId('sync-show-all');
+  const issues = snapshot?.enabled && Array.isArray(snapshot.issues) ? snapshot.issues : [];
+  byId('sync-entry').classList.toggle('has-issues', !!snapshot?.enabled && snapshot.issueCount > 0);
+  box.hidden = !issues.length;
+  if (!issues.length) {
+    box.open = false;
+    list.replaceChildren();
+    more.setAttribute('aria-expanded','false');
+    byId('sync-issue-count').textContent = '';
+    return;
+  }
+  byId('sync-issue-count').textContent = '待核对用量 · '+issues.length+' 项';
+  byId('sync-conflict-note').hidden = !issues.some(issue=>issue.reason === 'conflict');
+  const all = more.getAttribute('aria-expanded') === 'true';
+  more.hidden = issues.length <= 3;
+  more.textContent = all ? '仅显示最近 3 项' : '查看全部 '+issues.length+' 项';
+  const rows = (all ? issues : issues.slice(0,3)).map(issue=>{
+    const item = element('li'), header = element('div','line'), values = element('dl');
+    header.append(element('strong','',issue.day || '本机历史'),element('span','',issueReasons[issue.reason] || '待核对'));
+    for (const [label,value] of [['本机',issue.localTokens],['云端',issue.cloudTokens],['差额',issue.delta]]) {
+      const group = element('div');
+      const number = Number.isFinite(value) ? (label === '差额' && value > 0 ? '+' : '')+showNumber(value) : '—';
+      group.append(element('dt','',label),element('dd','',number));
+      values.append(group);
+    }
+    item.append(header,values);
+    const received = timeLabel(issue.receivedAt);
+    if (issue.day) item.append(element('div','minor',received
+      ? (issue.cloudTokens == null ? '该日无云端记录 · 核对于 ' : '云端缓存于 ')+received
+      : '尚无该日缓存，等待联网核对'));
+    return item;
+  });
+  list.replaceChildren(...rows);
+}
+byId('sync-show-all').addEventListener('click',event=>{
+  const button = event.currentTarget;
+  button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+  renderIssues(syncStatus);
+});
+
 function renderSync() {
   const snapshot = syncStatus;
+  renderIssues(snapshot);
   byId('sync-entry').hidden = !snapshot?.configured;
   if (!snapshot?.configured) {
     byId('sync-scope').hidden = true;
@@ -943,20 +1008,24 @@ function renderSync() {
 }
 
 async function refreshSync() {
-  if (demoMode || readingSync) return;
+  if (demoMode) return;
   clearTimeout(syncTimer);
-  readingSync = true;
+  if (syncRequest) syncRequest.abort();
+  const request = syncRequest = new AbortController();
   try {
     const previous = syncStatus;
     const dialog = byId('sync-dialog');
-    syncStatus = await readJSON('/sync/status'+(dialog.open ? '?preview=1' : ''));
+    const next = await readJSON('/sync/status'+(dialog.open ? '?preview=1' : ''),null,request);
+    if (syncRequest !== request) return;
+    syncStatus = next;
     renderSync();
     if (usageScope !== 'local' && previous?.receivedAt !== syncStatus.receivedAt) refreshUsage();
   } catch {
-    if (byId('sync-dialog').open) status('sync-error','暂时无法读取同步状态。');
+    if (syncRequest === request && byId('sync-dialog').open) status('sync-error','暂时无法读取同步状态。');
   } finally {
-    readingSync = false;
-    if (syncStatus?.configured) {
+    if (syncRequest === request) {
+      syncRequest = null;
+      if (!syncStatus?.configured) return;
       const active = byId('sync-dialog').open || usageScope !== 'local';
       const retryIn = syncStatus.retryAt * 1000 - Date.now();
       const interval = active ? 3000 : 30000;

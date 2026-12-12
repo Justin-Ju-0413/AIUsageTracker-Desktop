@@ -278,6 +278,54 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.tokens(a), 10)
         self.assertTrue(a.store.uploads(OWNER)[DAY][2])
 
+    def test_issue_details_are_device_local_and_exclusive_to_the_preview(self):
+        local = source(100)
+        a, b = self.controller(local), self.controller(source(200))
+        self.sign_in(a, "A")
+        self.sign_in(b, "B")
+        a.synchronize()
+        b.synchronize()
+        device = a.store.identity()[0]
+        self.cloud.days[DAY, device] = 2, dashboard.sync_snapshots(source(160))[DAY]
+        local["days"][DAY] = source(80)["days"][DAY]
+        a.range = None
+        a.synchronize()
+        self.assertEqual(a.status()["issueCount"], 1)
+        self.assertNotIn("issues", a.status())
+        preview = a.status(preview=True)
+        self.assertEqual(preview["issues"], [{
+            "day": DAY, "localTokens": 80, "cloudTokens": 160, "delta": -80,
+            "reason": "conflict", "receivedAt": preview["receivedAt"],
+        }])
+        self.assertEqual(self.tokens(a), 360)
+        self.assertEqual(b.status(preview=True)["issues"], [])
+        a.stop()
+        restored = self.controller(local, db_path=a.store.path)
+        self.assertEqual(restored.status(preview=True)["issues"], preview["issues"])
+        restored.logout()
+        self.assertNotIn("issues", restored.status(preview=True))
+        self.assertEqual(restored.status()["issueCount"], 0)
+
+    def test_offline_issues_distinguish_zero_unknown_pending_and_damaged(self):
+        local = source(0)
+        client = self.controller(local)
+        self.sign_in(client, "A")
+        client.synchronize()
+        local["days"][DAY] = source(5)["days"][DAY]
+        local["days"]["2026-01-03"] = source(0)["days"][DAY]
+        local["days"]["2026-01-01"] = source(-1)["days"][DAY]
+        self.cloud.offline = True
+        client.synchronize()
+        new, changed, invalid = client.status(True)["issues"]
+        self.assertEqual((new["reason"], new["localTokens"], new["cloudTokens"], new["delta"]),
+                         ("pending", 0, None, None))
+        self.assertIsNone(new["receivedAt"])
+        self.assertEqual((changed["day"], changed["cloudTokens"], changed["delta"]), (DAY, 0, 5))
+        self.assertEqual((invalid["reason"], invalid["localTokens"]), ("invalid", None))
+        self.cloud.offline, client.retry_at = False, 0
+        client.synchronize()
+        self.assertEqual([i["reason"] for i in client.status(True)["issues"]], ["invalid"])
+
     def test_year_view_reads_all_pages_and_preserves_unrecorded_days(self):
         day = date(2025, 12, 20)
         span = date(2025, 1, 1), date(2025, 12, 31)

@@ -1419,6 +1419,14 @@ class SyncChanges:
             else:
                 self.problems.pop(day, None)
 
+    def issues(self):
+        # Cache totals only, never a second copy of the collector's model rows.
+        return [
+            {"day": day, "reason": self.problems[day],
+             "localTokens": sum(row["tokens"] for row in self.rows[day]) if day in self.rows else None}
+            for day in sorted(self.problems, key=lambda value: value or "", reverse=True)
+        ]
+
     def reconcile(self, downloads, device):
         # Only complete, freshly fetched rows for this device may release a conflict.
         changes = []
@@ -1573,6 +1581,22 @@ class SyncStore:
             received = db.execute("SELECT max(received) FROM coverage WHERE owner = ?", (owner,)).fetchone()[0]
             return devices, received
 
+    def issue_details(self, owner, device, issues):
+        details = []
+        with self.connect() as db:
+            db.execute("BEGIN")
+            for issue in issues:
+                row = db.execute("""
+                    SELECT d.rows, c.received FROM coverage c
+                    LEFT JOIN cloud_days d ON d.owner=c.owner AND d.day=c.day AND d.device=?
+                    WHERE c.owner=? AND c.day=?
+                """, (device, owner, issue["day"])).fetchone()
+                local = issue["localTokens"]
+                cloud = sum(r["tokens"] for r in json.loads(row[0])) if row and row[0] else None
+                details.append(dict(issue, cloudTokens=cloud, receivedAt=row[1] if row else None,
+                                    delta=local - cloud if local is not None and cloud is not None else None))
+        return details
+
     def apply_ranges(self, owner, downloads, received, reconciled):
         """Publish every page of this refresh together, independently of upload receipts."""
         with self.connect() as db:
@@ -1686,6 +1710,7 @@ class SyncController:
         self.registered = None
         # Session refresh preserves this identity. Signing out invalidates even same-owner requests.
         self.session_key = object()
+        self.issues = []
         self.range = None
         self.error = ""
         self.phase = "idle"
@@ -1701,6 +1726,8 @@ class SyncController:
         except (KeyError, OSError, TypeError, ValueError):
             self.session, self.enabled = None, False
             self.error = "本机登录状态无法读取，请重新登录。"
+        if self.enabled:
+            self.issues = SyncChanges(self.load_history(), self.store.uploads(self.session["owner"])).issues()
 
     @classmethod
     def configured(cls, origin):
@@ -1745,13 +1772,18 @@ class SyncController:
             phase = self.phase
             error = self.error
             retry_at = self.retry_at
-        _, label = self.store.identity()
-        devices, received = self.store.catalog(owner) if enabled else ([], None)
+            device, label = self.store.identity()
+            devices, received = self.store.catalog(owner) if enabled else ([], None)
+            count = len(self.issues) if enabled else 0
+            details = self.store.issue_details(owner, device, self.issues) if preview and count else []
         status = {
             "configured": True, "token": self.token, "signedIn": connected, "enabled": enabled,
             "label": label, "devices": devices, "phase": phase, "error": error,
+            "issueCount": count,
             "retryAt": retry_at if retry_at > time.time() else 0, "receivedAt": received,
         }
+        if preview and enabled:
+            status["issues"] = details
         if preview and connected and not enabled:
             try:
                 days = sorted(sync_snapshots(self.load_history()))
@@ -1859,6 +1891,7 @@ class SyncController:
             old = self.session
             self.store.clear_session(old["owner"])
             self.session_key = object()
+            self.issues = []
             self.session, self.enabled, self.pending = None, False, None
             self.registered, self.range = None, None
             self.retry_at, self.failures = 0, 0
@@ -2046,6 +2079,7 @@ class SyncController:
             key = self.session_key
             requested = self.range
             self.phase, self.error = "syncing", ""
+        changes = None
         try:
             device, label = self.store.identity()
             changes = SyncChanges(self.load_history(), self.store.uploads(owner))
@@ -2061,6 +2095,7 @@ class SyncController:
                 self._active(key)
                 self.store.apply_ranges(owner, downloads, datetime.now(timezone.utc).isoformat(), reconciled)
                 changes.acknowledge(reconciled)
+                self.issues = changes.issues()
                 self.phase = "idle"
                 self.error = ("本机历史暂不可读，已保留云端用量。" if changes.problems.get(None) == "unreadable"
                               else "部分本机用量暂未同步，已保留云端用量。" if changes.problems else "")
@@ -2069,6 +2104,8 @@ class SyncController:
             with self.lock:
                 if self.session_key is not key or not self.session or self.closed.is_set():
                     return
+                if changes is not None:
+                    self.issues = changes.issues()
                 status = getattr(error, "status", None)
                 if isinstance(error, SyncLoginExpired):
                     self.phase, self.error = "attention", "登录已失效，请退出同步后重新使用 GitHub 登录。"

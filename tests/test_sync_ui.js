@@ -82,6 +82,22 @@ async function exercisePanel() {
   await refreshSync();
   check(el('sync-state').textContent.includes('已缓存'), 'missing offline cache state');
   check(el('sync-received').textContent.includes(timeLabel(f.recent)), 'wrong latest pull');
+  Object.assign(f.status,{issueCount:4,issues:[
+    {day:'2026-12-10',reason:'conflict',localTokens:80,cloudTokens:160,delta:-80,receivedAt:f.recent},
+    {day:'2026-12-09',reason:'pending',localTokens:5100,cloudTokens:100,delta:5000,receivedAt:f.annual},
+    {day:'2026-12-08',reason:'invalid',localTokens:null,cloudTokens:0,delta:null,receivedAt:f.annual},
+    {day:'2026-12-07',reason:'oversize',localTokens:null,cloudTokens:null,delta:null,receivedAt:null}
+  ]});
+  await refreshSync();
+  await click('sync-issue-count');
+  const issues = el('sync-issue-list');
+  check(el('sync-issues').open && issues.children.length === 3, 'missing recent issues');
+  const cells = item => [...item.querySelectorAll('dd')].map(node=>node.textContent).join('/');
+  check(cells(issues.children[0]) === '80/160/-80' && !el('sync-conflict-note').hidden, 'conflict mismatch');
+  check(cells(issues.children[1]) === '5,100/100/+5,000', 'positive delta');
+  check(cells(issues.children[2]) === '—/0/—', 'missing and zero totals');
+  await click('sync-show-all');
+  check(issues.children.length === 4 && issues.lastChild.textContent.includes('尚无该日缓存'), 'missing older issue');
   check(el('sync-now').disabled && el('sync-retry').textContent.includes(
     new Date(f.now + 2000).toLocaleString('zh-CN',{hour12:false})), 'wrong retry deadline');
   f.now += 2000;
@@ -91,6 +107,7 @@ async function exercisePanel() {
   check(el('sync-state').textContent.includes('已开启'), 'missing recovery');
   await click('sync-logout');
   check(el('sync-device').value === 'local' && el('sync-scope').hidden && el('sync-received').hidden, 'stale account view');
+  check(el('sync-issues').hidden && !issues.children.length, 'stale issue list');
   check(f.posts.join(',') === '/sync/login,/sync/enable,/sync/now,/sync/logout', 'unexpected sync operations');
 }
 
