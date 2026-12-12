@@ -494,6 +494,39 @@ class SyncTests(unittest.TestCase):
         self.assertIsNone(client.store.read_range(OWNER, SPAN, "all"))
         self.assertEqual(client.status()["phase"], "idle")
 
+    def test_restart_refreshing_only_overview_does_not_mix_an_older_calendar(self):
+        today = date.today()
+        span = today - timedelta(days=59), today
+        recent = dashboard.analytics_range("", today)
+        local = {"days": {(today - timedelta(days=i)).isoformat(): source(2)["days"][DAY]
+                          for i in range(60)}}
+        client = self.controller(local)
+        self.sign_in(client, "Original")
+        client.range = span
+        client.synchronize()
+        before = client.analytics(span, "all")
+        device = client.store.identity()[0]
+        client.stop()
+        for day in local["days"].values():
+            day["codex"]["fixture"]["tokens"] = 3
+        restored = self.controller(local, db_path=client.store.path)
+        restored.synchronize()
+        self.assertEqual(sum(row["tokens"] for day in restored.analytics(recent, "all")["days"]
+                             for row in day["rows"]), 90)
+        self.cloud.offline = True
+        for scope in ("all", device):
+            cached = restored.analytics(span, scope)
+            self.assertEqual(cached["days"], before["days"])
+            self.assertEqual(cached["history_updated_at"], before["history_updated_at"])
+        restored.synchronize()
+        self.assertEqual(restored.analytics(span, "all")["days"], before["days"])
+        self.cloud.offline, restored.retry_at = False, 0
+        restored.synchronize()
+        self.assertEqual(sum(row["tokens"] for day in restored.analytics(span, "all")["days"]
+                             for row in day["rows"]), 180)
+        restored.logout()
+        self.assertIsNone(restored.store.read_range(OWNER, span, "all"))
+
     def test_session_renews_once_and_survives_restart(self):
         for near_expiry in (True, False):
             with self.subTest(near_expiry=near_expiry):

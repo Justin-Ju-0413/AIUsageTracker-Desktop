@@ -1522,6 +1522,11 @@ class SyncStore:
                     owner TEXT NOT NULL, day TEXT NOT NULL, received TEXT NOT NULL,
                     PRIMARY KEY (owner, day)
                 );
+                CREATE TABLE IF NOT EXISTS calendar_cache (
+                    owner TEXT NOT NULL, first_day TEXT NOT NULL, last_day TEXT NOT NULL,
+                    received TEXT NOT NULL, entries TEXT NOT NULL,
+                    PRIMARY KEY (owner, first_day, last_day)
+                );
             """)
             db.execute("INSERT OR IGNORE INTO settings VALUES ('device', ?)", (str(uuid4()),))
 
@@ -1588,6 +1593,7 @@ class SyncStore:
                        (f"catalog:{owner}", f"label:{owner}", f"rename:{owner}"))
             db.execute("DELETE FROM cloud_days WHERE owner = ?", (owner,))
             db.execute("DELETE FROM coverage WHERE owner = ?", (owner,))
+            db.execute("DELETE FROM calendar_cache WHERE owner = ?", (owner,))
 
     def uploads(self, owner):
         with self.connect() as db:
@@ -1626,7 +1632,7 @@ class SyncStore:
                                     delta=local - cloud if local is not None and cloud is not None else None))
         return details
 
-    def apply_ranges(self, owner, downloads, received, reconciled):
+    def apply_ranges(self, owner, downloads, received, reconciled, requested):
         """Publish every page of this refresh together, independently of upload receipts."""
         with self.connect() as db:
             for (start, end), _, entries in downloads:
@@ -1639,22 +1645,41 @@ class SyncStore:
                                 for offset in range((end - start).days + 1)))
             self.write(db, f"catalog:{owner}", sync_json(downloads[-1][1]))
             self._write_receipts(db, owner, reconciled)
+            if requested:
+                # A later overview refresh (e.g. after restart) may replace only the tail of
+                # a calendar. Keep its last complete version, pruning superseded subranges.
+                first, last = (day.isoformat() for day in requested)
+                entries = [(r["device_id"], r["day"], r["rows"]) for _, _, page in downloads
+                           for r in page if first <= r["day"] <= last]
+                db.execute("DELETE FROM calendar_cache WHERE owner=? AND first_day>=? AND last_day<=?",
+                           (owner, first, last))
+                db.execute("INSERT INTO calendar_cache VALUES (?, ?, ?, ?, ?)",
+                           (owner, first, last, received, sync_json(entries)))
 
     def read_range(self, owner, span, device):
         start, end = span
         args = (owner, start.isoformat(), end.isoformat())
         with self.connect() as db:
             db.execute("BEGIN")
-            count, received = db.execute(
-                "SELECT count(*), min(received) FROM coverage WHERE owner = ? AND day BETWEEN ? AND ?", args
+            count, received, latest = db.execute(
+                "SELECT count(*), min(received), max(received) FROM coverage WHERE owner = ? AND day BETWEEN ? AND ?", args
             ).fetchone()
-            if count != (end - start).days + 1:
-                return None
-            query = "SELECT device, day, rows FROM cloud_days WHERE owner = ? AND day BETWEEN ? AND ?"
-            records = db.execute(query, args) if device == "all" else db.execute(
-                query + " AND device = ?", (*args, device)
-            )
-            decoded = [(device_id, day, json.loads(rows)) for device_id, day, rows in records]
+            if count != (end - start).days + 1 or received != latest:
+                saved = db.execute("""
+                    SELECT received, entries FROM calendar_cache
+                    WHERE owner=? AND first_day<=? AND last_day>=? ORDER BY received DESC LIMIT 1
+                """, args).fetchone()
+                if not saved:
+                    return None
+                received, data = saved
+                decoded = [(identifier, day, rows) for identifier, day, rows in json.loads(data)
+                           if args[1] <= day <= args[2] and device in ("all", identifier)]
+            else:
+                query = "SELECT device, day, rows FROM cloud_days WHERE owner = ? AND day BETWEEN ? AND ?"
+                records = db.execute(query, args) if device == "all" else db.execute(
+                    query + " AND device = ?", (*args, device)
+                )
+                decoded = [(device_id, day, json.loads(rows)) for device_id, day, rows in records]
             devices = json.loads(self.read(db, f"catalog:{owner}") or "[]")
             return decoded, devices, received
 
@@ -2138,7 +2163,7 @@ class SyncController:
             reconciled = changes.reconcile(downloads, device)
             with self.lock:
                 self._active(key)
-                self.store.apply_ranges(owner, downloads, datetime.now(timezone.utc).isoformat(), reconciled)
+                self.store.apply_ranges(owner, downloads, datetime.now(timezone.utc).isoformat(), reconciled, requested)
                 changes.acknowledge(reconciled)
                 self.issues = changes.issues()
                 self.phase = "idle"
