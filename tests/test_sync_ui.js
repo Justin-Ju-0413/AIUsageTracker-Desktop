@@ -174,7 +174,20 @@ async function exercisePanel() {
   await select('source-filter','agent');
   check(el('heat-high').textContent==='75' && part('unsplit')==='15','cloud source selection');
   await select('source-filter','');
+  f.status.phase = 'offline';
+  await refreshSync();
+  f.pendingCalendar = true;
+  await click('heat-90');
+  check(el('heat-view').hidden && !heat().length && el('calendar-status').textContent.includes('尚无完整缓存'),
+    'offline period mixed old data or waits forever');
+  f.status.phase = 'idle';
+  await refreshSync();
+  await settle();
+  check(heat().length===90, 'offline activity did not recover');
   await chart('line');
+  f.status.receivedAt = f.recent;
+  await refreshSync();
+  await settle();
   f.pendingCalendar = true;
   await select('period-mode','year');
   check(!f.pendingCalendar && el('calendar-status').textContent.includes('读取'), 'missing first download');

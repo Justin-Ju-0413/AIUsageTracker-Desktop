@@ -1780,6 +1780,15 @@ class SyncStore:
                 first, last = (day.isoformat() for day in requested)
                 entries = [(r["device_id"], r["day"], r["rows"]) for _, _, page in downloads
                            for r in page if first <= r["day"] <= last]
+                # A moving heatmap must not leave a full copy of the same year for
+                # every day it was viewed. Keep January-start calendar snapshots.
+                length = (requested[1] - requested[0]).days + 1
+                if length in (90, 365) and requested[1] == date.today():
+                    db.execute("""
+                        DELETE FROM calendar_cache
+                        WHERE owner=? AND last_day<? AND substr(first_day, 6) != '01-01'
+                          AND julianday(last_day) - julianday(first_day) = ?
+                    """, (owner, last, length - 1))
                 db.execute("DELETE FROM calendar_cache WHERE owner=? AND first_day>=? AND last_day<=?",
                            (owner, first, last))
                 db.execute("INSERT INTO calendar_cache VALUES (?, ?, ?, ?, ?)",

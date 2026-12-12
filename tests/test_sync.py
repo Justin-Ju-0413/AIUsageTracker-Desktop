@@ -527,6 +527,32 @@ class SyncTests(unittest.TestCase):
         restored.logout()
         self.assertIsNone(restored.store.read_range(OWNER, span, "all"))
 
+    def test_heatmap_cache_rotates_on_success_without_losing_calendar_or_other_owners(self):
+        cache = self.controller(source(10)).store
+        other = str(uuid4())
+        today = date.today()
+        def store_window(owner, end, size):
+            span = end - timedelta(days=size-1), end
+            cache.apply_ranges(owner, [(span, [], [])], "2026-12-12T12:00:00Z", [], span)
+            return span
+        calendar = store_window(OWNER, date(2023,12,31), 365)
+        for size in (365,90):
+            with self.subTest(days=size):
+                old_end = today - timedelta(days=1)
+                if (old_end - timedelta(days=size-1)).strftime("%m-%d") == "01-01":
+                    old_end -= timedelta(days=1)
+                old = store_window(OWNER, old_end, size)
+                store_window(other, old_end, size)
+                current = store_window(OWNER, today, size)
+                with cache.connect() as db:
+                    rows = set(db.execute("SELECT owner,first_day,last_day FROM calendar_cache"))
+                def key(owner, span):
+                    return owner, span[0].isoformat(), span[1].isoformat()
+                self.assertIn(key(OWNER,calendar),rows)
+                self.assertIn(key(other,old),rows)
+                self.assertIn(key(OWNER,current),rows)
+                self.assertNotIn(key(OWNER,old),rows)
+
     def test_session_renews_once_and_survives_restart(self):
         for near_expiry in (True, False):
             with self.subTest(near_expiry=near_expiry):

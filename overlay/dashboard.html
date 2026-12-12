@@ -510,6 +510,10 @@ const calendarKey = range => range ? range.start+'/'+range.end : '';
 function loadedCalendar() {
   return state.calendarData?.key === calendarKey(calendarPeriod()) ? state.calendarData : null;
 }
+function waitingForCloudPeriod() {
+  return usageScope !== 'local' && calendarPeriod() && !loadedCalendar() &&
+    ['offline','attention'].includes(syncStatus?.phase);
+}
 const periodDays = () => calendarPeriod() ? (loadedCalendar()?.days || []) : state.days.slice(-state.range);
 const trendDays = () => calendarPeriod() ? periodDays() : state.days.slice(-(state.range === 1 ? 14 : state.range));
 const trendBuckets = () => buckets(heatMode() ? 'day' : state.calendarMode,trendDays());
@@ -689,7 +693,8 @@ function updatePeriodControls() {
   }
   const failed = !!key && state.calendarFailure === key, available = !!loadedCalendar();
   const rangeTime = usageScope !== 'local' && timeLabel(loadedCalendar()?.historyUpdatedAt);
-  const message = [failed ? (available ? '周期刷新失败，显示上次取得的数据。' : '暂时无法读取此周期的用量。') :
+  const message = [waitingForCloudPeriod() ? '此区间尚无完整缓存，请在同步恢复后查看。' :
+    failed ? (available ? '周期刷新失败，显示上次取得的数据。' : '暂时无法读取此周期的用量。') :
     (range && !available ? '读取此周期的用量…' : ''), rangeTime ? '此周期缓存于 '+rangeTime : ''].filter(Boolean).join(' ');
   byId('calendar-message').hidden = !message;
   status('calendar-status',message);
@@ -1091,7 +1096,7 @@ function fillDetails() {
   }
   if (!groups.length) {
     const range = calendarPeriod(), failed = state.calendarFailure === calendarKey(range);
-    const message = range && !loadedCalendar() ? (failed ? '此周期用量暂不可用。' : '读取中…') :
+    const message = range && !loadedCalendar() ? (failed || waitingForCloudPeriod() ? '此周期用量暂不可用。' : '读取中…') :
       state.source ? '所选来源在此期间暂无记录。' : '此期间暂无用量记录。';
     fragment.append(element('p','empty',message));
   }
@@ -1423,6 +1428,8 @@ async function refreshSync() {
     syncStatus = next;
     renderSync();
     if (usageScope !== 'local' && previous?.receivedAt !== syncStatus.receivedAt) refreshUsage();
+    else if (usageScope !== 'local' && previous?.phase !== syncStatus.phase && calendarPeriod() && !loadedCalendar())
+      preserveView(()=>{fillChart();fillDetails();});
   } catch {
     if (syncRequest === request && byId('sync-dialog').open) status('sync-error','暂时无法读取同步状态。');
   } finally {
