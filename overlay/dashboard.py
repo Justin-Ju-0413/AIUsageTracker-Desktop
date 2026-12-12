@@ -719,13 +719,14 @@ def report_windows(kind, today, count=12):
 def usage_report(kind, window, previous, records):
     first, last = window
     days, prior, models, sources = {}, {}, {}, {}
-    cached = verified_input = verified_rows = 0
+    cached = verified_input = verified_rows = row_count = 0
     for (day, source, model), row in records.items():
         tokens = row["tokens"]
         if previous[0] <= day <= previous[1]:
             prior[day] = prior.get(day, 0) + tokens
         if not first <= day <= last:
             continue
+        row_count += 1
         for group, key in ((days, day), (models, model), (sources, source)):
             group[key] = group.get(key, 0) + tokens
         read, incoming, outgoing = row["cached_input"], row["input"], row["output"]
@@ -752,15 +753,20 @@ def usage_report(kind, window, previous, records):
         for day, value in sorted(days.items()):
             if value >= 2 * baseline or value <= baseline / 2:
                 anomalies.append({"date": day, "tokens": value, "high": value > baseline})
+    first_date = date.fromisoformat(first)
+    length = (date.fromisoformat(last) - first_date).days + 1
+    missing = [(first_date + timedelta(days=i)).isoformat() for i in range(length)]
     return {
         "kind": kind, "first": first, "last": last,
-        "days": (date.fromisoformat(last) - date.fromisoformat(first)).days + 1,
+        "days": length, "missing": [day for day in missing if day not in days],
         "recorded": len(days), "tokens": total, "average": mean,
+        "priorFirst": previous[0], "priorLast": previous[1], "priorTokens": sum(prior.values()) if prior else None,
         "priorDays": len(prior), "priorAverage": prior_mean,
         "change": mean / prior_mean - 1 if prior_mean else None,
         "peak": {"date": peak, "tokens": days[peak]},
         "models": rank(models), "sources": rank(sources),
         "cached": cached if verified_rows else None, "verifiedInput": verified_input,
+        "verifiedRows": verified_rows, "rowCount": row_count,
         "cacheShare": cached / verified_input if verified_input else None,
         "median": baseline, "anomalies": anomalies,
     }
@@ -772,33 +778,56 @@ def report_markdown(result):
         return re.sub(r"([\\`*_{}\[\]()<>#+.!|~-])", r"\\\1", value.replace("&", "&amp;"))
 
     def percent(value):
-        return f"{value:.1%}" if value is not None else "无可比数据"
+        return f"{value:.2%}" if value is not None else "无可比数据"
 
     overall = result["tokens"]
     peak = result["peak"]
-    lines = [
-        f"# 本机用量{REPORT_KINDS[result['kind']]} · {result['first']} 至 {result['last']}", "",
-        f"- 合计 {overall:,} Token，有记录 {result['recorded']} / {result['days']} 天，记录日均 {result['average']:,.1f} Token。",
-        f"- 日均环比 {percent(result['change'])}，上期有记录 {result['priorDays']} 天。缺失日期不按零计算。",
-        f"- 单日峰值 {peak['date']}，共 {peak['tokens']:,} Token。",
-    ]
+    prior = result["priorTokens"]
+    change = result["change"]
+    change_text = "无可比基期" if change is None else f"{change:+.2%}" if change else "持平"
+    lines = [f"# 本机用量{REPORT_KINDS[result['kind']]} · {result['first']} 至 {result['last']}", ""]
+    if overall:
+        model, source = result["models"][0], result["sources"][0]
+        lines.extend([
+            f"本期合计 **{overall:,} Token**。使用量最高的模型为 **{label(model['name'])}**，"
+            f"占 {percent(model['tokens']/overall)}。主要来源为 {label(SOURCE_NAMES.get(source['name'],source['name']))}，"
+            f"占 {percent(source['tokens']/overall)}。", "",
+        ])
+    lines.extend([
+        "## 周期对比", "",
+        "| 周期 | 记录天数 | 总 Token | 有记录日期的日均 Token |",
+        "| --- | ---: | ---: | ---: |",
+        f"| {result['first']} 至 {result['last']} | {result['recorded']} | {overall:,} | {result['average']:,.1f} |",
+        f"| {result['priorFirst']} 至 {result['priorLast']} | {result['priorDays']} | "
+        + (f"{prior:,} | {result['priorAverage']:,.1f} |" if prior is not None else "— | — |"), "",
+        f"- 日均环比 **{change_text}**。缺失日期不计入日均，已记录的零值计入。",
+        f"- 单日峰值出现在 {peak['date']}，共 {peak['tokens']:,} Token"
+        + (f"，占本期 {percent(peak['tokens']/overall)}。" if overall else "。"),
+    ])
+    if result["missing"]:
+        lines.append("- 没有记录的日期为 " + "、".join(result["missing"]) + "。")
     if result["cacheShare"] is not None:
-        lines.append(f"- 已核对输入 {result['verifiedInput']:,} Token，其中缓存读取 {result['cached']:,} Token，占 {percent(result['cacheShare'])}。")
+        lines.append(f"- 已核对输入 {result['verifiedInput']:,} Token，其中缓存读取 {result['cached']:,} Token，占 {percent(result['cacheShare'])}。"
+                     f"覆盖 {result['verifiedRows']} / {result['rowCount']} 条日期、来源和模型记录，缓存已包含在输入中。")
     else:
         lines.append("- 暂无可核对缓存占比的输入数据。")
     for field, title in (("models", "模型排行"), ("sources", "来源排行")):
         lines.extend(["", "## " + title, ""])
         for i, item in enumerate(result[field], 1):
             share = f" · {item['tokens'] / overall:.1%}" if overall else ""
-            lines.append(f"{i}. {label(item['name'])} · {item['tokens']:,} Token{share}")
+            name = SOURCE_NAMES.get(item["name"],item["name"]) if field=="sources" else item["name"]
+            lines.append(f"{i}. {label(name)} · {item['tokens']:,} Token{share}")
     lines.extend(["", "## 用量波动", ""])
     if result["median"] is None:
         lines.append("正用量日期不足 3 天，暂不判断。")
     else:
-        lines.append(f"正用量日中位数为 {result['median']:,} Token。达到两倍或不超过一半的日期列为波动日。")
+        high = sum(x["high"] for x in result["anomalies"])
+        lines.append(f"正用量日中位数为 {result['median']:,} Token。达到两倍的有 {high} 天，不超过一半的有 "
+                     f"{len(result['anomalies'])-high} 天。标记仅用于定位值得回看的日期。")
         lines.append("")
-        for item in result["anomalies"]:
-            lines.append(f"- {item['date']} · {item['tokens']:,} Token · {'偏高' if item['high'] else '偏低'}")
+        for item in sorted(result["anomalies"], key=lambda x: -x["tokens"]):
+            lines.append(f"- {item['date']} · {item['tokens']:,} Token · {'偏高' if item['high'] else '偏低'}"
+                         f" · 中位数的 {item['tokens'] / result['median']:.2f} 倍")
         if not result["anomalies"]:
             lines.append("无明显波动。")
     return "\n".join(lines) + "\n"

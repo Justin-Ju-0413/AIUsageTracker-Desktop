@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import closing
+from datetime import date, timedelta
 from email.message import Message
 from http import HTTPStatus
 from http.client import HTTPConnection
@@ -151,10 +152,11 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
                         (app / Path(name).name).write_bytes(package.read(name))
             local_data = temp / "Local"
             roaming = temp / "Roaming"
+            closed_day = (date.today() - timedelta(days=35)).isoformat()
             sentinels = {
                 local_data / "AIUsageTracker" / "usage.db": b"monitor database fixture",
                 roaming / "token-usage-widget" / "history.json":
-                    b'{"days":{"2026-01-01":{"codex":{"fixture":{"tokens":125}}}}}',
+                    json.dumps({"days":{closed_day:{"codex":{"fixture":{"tokens":125}}}}}).encode(),
                 app / "widget-pos.json": b'{"x": 123, "y": 456}',
             }
             for path, value in sentinels.items():
@@ -180,19 +182,35 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
                     self.assertEqual(store.runtime(), store.locate(target))
                     self.assertEqual(store.view()["previous"], BASELINE)
                     if os.name == "nt":
-                        def has_backup():
+                        def request(path, token=None, kind=None):
                             with closing(HTTPConnection("127.0.0.1", port, timeout=3)) as client:
-                                client.request("GET", "/library/status")
+                                if token:
+                                    client.request("POST",path,json.dumps({"kind":kind}),{
+                                        "Content-Type":"application/json","Origin":f"http://127.0.0.1:{port}",
+                                        "X-Library-Token":token})
+                                else:
+                                    client.request("GET",path)
                                 response = client.getresponse()
                                 self.assertEqual(response.status, 200)
-                                entries = json.load(response)["backups"]
-                                if not entries:
+                                return json.load(response)
+
+                        def has_reports():
+                            info = request("/library/status")
+                            if not info["backups"]:
+                                return False
+                            self.assertEqual(len(info["backups"]), 1)
+                            self.assertEqual(info["backups"][0]["tokens"], 125)
+                            self.assertTrue(info["backups"][0]["valid"])
+                            for kind in ("week", "month"):
+                                report = request("/library/reports",info["token"],kind)["report"]
+                                if not report:
                                     return False
-                                self.assertEqual(len(entries), 1)
-                                self.assertEqual(entries[0]["tokens"], 125)
-                                self.assertTrue(entries[0]["valid"])
-                                return True
-                        self.assertTrue(ota._wait_for(has_backup, 5))
+                                self.assertEqual(report["tokens"],125)
+                                self.assertEqual(report["recorded"],1)
+                            return True
+
+                        self.assertTrue(request("/settings/status")["pinned"])
+                        self.assertTrue(ota._wait_for(has_reports, 5))
                     version, nonce = self.apply(store, port, identities, BASELINE, nonce, rollback=True)
                     self.assertEqual(version, BASELINE)
                     self.assertEqual(store.runtime(), app)

@@ -241,6 +241,58 @@ button.pie-key:hover {background:var(--wash)}
 #export-description {padding:7px 9px;background:var(--wash);border-radius:4px;margin:7px 0}
 #library-notice {margin-top:5px;color:var(--amber)}
 #library-dialog .backup-footer {margin-top:8px}
+#settings-dialog,#report-dialog {width:min(424px,calc(100% - 22px));font-size:12px}
+.panel-tools {display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:8px 0}
+.panel-tools .dates {display:inline-flex}
+.panel-fields {padding:0;margin:0;border:0;min-width:0}
+.panel-fields .control {font-size:12px}
+.panel-fields :disabled {opacity:.6}
+.panel-fields .minor {font-size:11px;line-height:1.55}
+.panel-fields select {min-width:0;max-width:100%}
+.pref-group {border-top:1px solid var(--rule);padding:10px 0}
+.pref-group strong {font-size:13px}
+.pref-group label,.pref-switch {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.pref-switch {padding:11px 0;border-top:1px solid var(--rule);cursor:pointer}
+.pref-switch span,.pref-switch small {display:block}
+.pref-switch strong {font-size:13px}
+.pref-switch small {margin-top:3px}
+#settings-dialog input[type=checkbox] {accent-color:var(--clay);width:16px;height:16px;flex:none;margin:0}
+.pref-path {display:block;overflow-wrap:anywhere;background:var(--wash);font:11.5px/1.5 "Segoe UI",system-ui,sans-serif;padding:7px 9px;border-radius:5px;margin:6px 0}
+#prefs-zone {min-width:0;width:65%;font:inherit}
+.panel-success {color:var(--sage);overflow-wrap:anywhere;margin-top:8px}
+.trend-title {display:flex;align-items:center;gap:9px}
+#report-entry {font-size:11px;color:var(--clay);padding:2px 6px;height:auto}
+#report-period {flex:1}
+.report-total {padding:10px 0 8px;border-block:1px solid var(--rule)}
+.report-total .line {align-items:baseline;flex-wrap:wrap;gap:5px}
+#report-tokens {font:500 27px/1.2 var(--serif);letter-spacing:-.02em;overflow-wrap:anywhere}
+.report-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin-top:9px}
+.report-grid div {padding:0 8px;min-width:0}
+.report-grid div:first-child {padding-left:0}
+.report-grid div+div {border-left:1px solid var(--rule)}
+.report-grid b {display:block;font-size:16px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#report-summary {margin-top:9px;color:var(--soft)}
+.report-sub {font-size:13px;margin:11px 0 4px}
+.report-rank {display:grid;grid-template-columns:minmax(0,1fr) auto 48px;align-items:center;gap:3px 6px;font-variant-numeric:tabular-nums;padding:4px 0}
+.report-rank span:first-child {overflow-wrap:anywhere}
+.report-rank span:nth-child(3) {color:var(--soft);text-align:right}
+.report-track {height:4px;background:var(--wash);border-radius:4px;grid-column:1/-1;overflow:hidden}
+.report-track i {display:block;height:100%;background:var(--clay);border-radius:4px}
+#report-sources .report-track i {background:var(--sage)}
+.rank-scroll {max-height:126px;overflow:auto;padding-right:4px}
+.report-sub small {margin-left:8px;color:var(--soft);font-size:10.5px;font-weight:400}
+.report-note {margin:7px 0;background:var(--wash);border-radius:5px;padding:7px 9px}
+#report-anomalies {margin-top:3px;max-height:92px;overflow:auto}
+#report-anomalies .line {font-variant-numeric:tabular-nums;padding:2px 0}
+#report-anomalies .high {color:var(--clay)}
+#report-anomalies .low {color:var(--sage)}
+#report-files {margin:9px 0 0}
+@media(max-width:410px) {
+  #stamp {display:none}
+  .actions {gap:2px}
+  .actions .control {padding-inline:4px}
+  .panel-tools {gap:4px}
+}
 @media(max-width:375px){
   main{padding-inline:11px}.grab{padding-inline:10px}
   .dates button{padding-inline:6px}#source-filter{max-width:40%}
@@ -256,6 +308,7 @@ button.pie-key:hover {background:var(--wash)}
     <button class="control" id="library-entry" aria-haspopup="dialog" aria-controls="library-dialog" aria-expanded="false" hidden>数据</button>
     <button class="control" id="update-entry" aria-haspopup="dialog" aria-controls="update-dialog" aria-expanded="false" hidden>更新</button>
     <button class="control" id="sync-entry" aria-haspopup="dialog" aria-controls="sync-dialog" aria-expanded="false" hidden>同步</button>
+    <button class="control" id="settings-entry" aria-haspopup="dialog" aria-controls="settings-dialog" aria-expanded="false" hidden>设置</button>
     <button class="control" id="btn-pin" title="切换置顶" aria-pressed="false" hidden>置顶</button>
     <button class="control" id="btn-close" title="关闭挂件" aria-label="关闭挂件" hidden>×</button>
   </div>
@@ -299,7 +352,12 @@ button.pie-key:hover {background:var(--wash)}
     <p id="status-quota" class="notice" role="status" hidden></p>
   </section>
   <section class="block" aria-labelledby="chart-heading">
-    <div class="section-head"><h2 id="chart-heading">用量趋势</h2><span class="section-aside" id="chart-period"></span></div>
+    <div class="section-head">
+      <div class="trend-title"><h2 id="chart-heading">用量趋势</h2>
+        <button class="control" id="report-entry" aria-haspopup="dialog" aria-controls="report-dialog" aria-expanded="false" hidden>周报 / 月报</button>
+      </div>
+      <span class="section-aside" id="chart-period"></span>
+    </div>
     <div class="scope-controls" id="period-controls">
       <select id="period-mode" aria-label="周期视图">
         <option value="rolling">快捷范围</option><option value="week">按周</option><option value="month">按月</option><option value="year">按年</option>
@@ -370,6 +428,97 @@ button.pie-key:hover {background:var(--wash)}
     <button class="more" id="more" aria-controls="details-list" aria-expanded="false" hidden></button>
   </section>
 </main>
+<dialog class="update-dialog" id="settings-dialog" aria-labelledby="prefs-title">
+  <header class="section-head"><h2 id="prefs-title">设置</h2>
+    <form method="dialog"><button class="control" id="prefs-close">关闭</button></form>
+  </header>
+  <fieldset class="panel-fields" id="prefs-fields">
+    <div class="panel-tools">
+      <div class="dates" role="group" aria-label="设置分类">
+        <button id="prefs-source-tab" aria-pressed="true" aria-controls="prefs-source">采集与核对</button>
+        <button id="prefs-auto-tab" aria-pressed="false" aria-controls="prefs-auto">自动任务</button>
+      </div>
+    </div>
+    <section id="prefs-source">
+      <div class="pref-group">
+        <strong>本机用量历史</strong>
+        <output class="pref-path" id="prefs-history-path"></output>
+        <p class="minor" id="prefs-history-info"></p>
+        <div class="panel-tools" id="prefs-history-tools">
+          <button class="control" id="prefs-pick-history">选择历史文件</button>
+          <button class="back" id="prefs-default-history">使用默认来源</button>
+        </div>
+      </div>
+      <div class="pref-group">
+        <label><strong>Codex 离线核对</strong><input id="prefs-check" type="checkbox"></label>
+        <p class="minor">与本机 Codex 日志核对用量，仅选择可信的 ccusage.exe。</p>
+        <output id="prefs-tool-path" class="pref-path"></output>
+        <div class="panel-tools">
+          <button class="control" id="prefs-detect">自动查找</button>
+          <button class="control" id="prefs-pick-tool">选择程序</button>
+        </div>
+        <label>采集时区<input id="prefs-zone" class="control" list="prefs-zones" autocomplete="off" maxlength="108"></label>
+        <datalist id="prefs-zones"></datalist>
+        <p class="minor">请与 Windows 和采集器使用的自然日保持一致。</p>
+      </div>
+      <div class="line">
+        <button class="back" id="prefs-reset">恢复启动配置</button>
+        <button class="control primary-action" id="prefs-apply">保存并应用</button>
+      </div>
+    </section>
+    <section id="prefs-auto" hidden>
+      <p class="minor">开关即时生效。备份与报告按当前本机数据源单独保存，面板服务运行时每小时检查一次。</p>
+      <label class="pref-switch"><span><strong>自动备份</strong><small class="minor">本机用量有变化时保留一份快照</small></span><input type="checkbox" id="prefs-backup"></label>
+      <label class="pref-switch"><span><strong>每周用量报告</strong><small class="minor">周一汇总上周一至周日的用量</small></span><input type="checkbox" id="prefs-week"></label>
+      <label class="pref-switch"><span><strong>每月用量报告</strong><small class="minor">每月 1 日汇总上一个自然月</small></span><input type="checkbox" id="prefs-month"></label>
+      <label class="pref-switch" id="prefs-update-row"><span><strong>检查软件更新</strong><small class="minor">每日检查正式版，安装仍需确认</small></span><input type="checkbox" id="prefs-update"></label>
+    </section>
+  </fieldset>
+  <p id="prefs-warning" class="notice" role="status" hidden></p>
+  <p id="prefs-result" class="panel-success" role="status" hidden></p>
+  <p id="prefs-error" class="notice update-error" role="alert" hidden></p>
+</dialog>
+<dialog class="update-dialog" id="report-dialog" aria-labelledby="report-title">
+  <header class="section-head"><h2 id="report-title">本机用量报告</h2>
+    <form method="dialog"><button class="control" id="report-close">关闭</button></form>
+  </header>
+  <fieldset class="panel-fields" id="report-fields">
+    <div class="panel-tools">
+      <div class="dates" role="group" aria-label="报告类型">
+        <button id="report-week" aria-pressed="true">周报</button><button id="report-month" aria-pressed="false">月报</button>
+      </div>
+      <select id="report-period" class="control" aria-label="报告周期"></select>
+    </div>
+    <p class="minor" id="report-mode"></p>
+    <p id="report-empty" class="report-note" hidden></p>
+    <section id="report-content" hidden>
+      <div class="report-total">
+        <div class="line"><strong id="report-tokens"></strong><span id="report-coverage" class="minor"></span></div>
+        <div class="report-grid">
+          <div><span class="minor">记录日均</span><b id="report-mean"></b></div>
+          <div><span class="minor">日均环比</span><b id="report-change"></b></div>
+          <div><span class="minor">单日峰值</span><b id="report-peak"></b></div>
+        </div>
+        <p class="minor" id="report-summary"></p>
+      </div>
+      <h3 class="report-sub">模型排行<small id="report-models-count"></small></h3>
+      <div class="rank-scroll" id="report-models" tabindex="0" aria-label="模型排行"></div>
+      <h3 class="report-sub">来源排行<small id="report-sources-count"></small></h3>
+      <div class="rank-scroll" id="report-sources" tabindex="0" aria-label="来源排行"></div>
+      <p class="report-note" id="report-cache"></p>
+      <h3 class="report-sub">用量波动</h3>
+      <p class="minor" id="report-rule"></p><div id="report-anomalies" tabindex="0" aria-label="波动日期"></div>
+      <p class="minor" id="report-time"></p>
+    </section>
+    <div class="panel-tools" id="report-files">
+      <button class="control" id="report-refresh">重新生成</button>
+      <button class="control primary-action" id="report-export">导出 Markdown</button>
+      <button class="back" id="report-open" hidden>打开导出目录</button>
+    </div>
+  </fieldset>
+  <p id="report-result" class="panel-success" role="status" hidden></p>
+  <p id="report-error" class="notice update-error" role="alert" hidden></p>
+</dialog>
 <dialog class="update-dialog" id="library-dialog" aria-labelledby="library-title">
   <header class="section-head">
     <h2 id="library-title">本机数据</h2>
@@ -1370,6 +1519,236 @@ function chooseDevice(scope, reset=false) {
   return refreshUsage();
 }
 
+async function panelRequest(path, body, headers={}, timeout=15000) {
+  const options = {cache:'no-store',mode:'same-origin',credentials:'omit',signal:AbortSignal.timeout(timeout)};
+  if (body) Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json',...headers},
+    body:JSON.stringify(body)});
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) {
+    const error = new Error();
+    error.userMessage = data.error;
+    throw error;
+  }
+  return data;
+}
+
+function localPanel(entry, dialog, prefix) {
+  const fieldset = byId(prefix+'-fields');
+  const clear = ()=>{status(prefix+'-error','');status(prefix+'-result','');};
+  const run = async work=>{
+    if (fieldset.disabled) return;
+    entry.disabled=fieldset.disabled=true;
+    clear();
+    try {await work();}
+    catch(error){status(prefix+'-error',error.userMessage || '操作未完成，请重新打开窗口确认。');}
+    finally {entry.disabled=fieldset.disabled=false;}
+  };
+  dialog.addEventListener('close',()=>entry.setAttribute('aria-expanded','false'));
+  const open = work=>{
+    entry.setAttribute('aria-expanded','true');
+    dialog.showModal();
+    run(work);
+  };
+  return {clear, run, open};
+}
+
+(() => {
+  const el = name=>byId('prefs-'+name);
+  const entry = byId('settings-entry');
+  const panel = localPanel(entry,byId('settings-dialog'),'prefs');
+  let prefs, updates, choices;
+  const post = (action,body)=>panelRequest('/settings/'+action,body,{'X-Settings-Token':prefs.token},
+    action==='select' ? 180000 : 15000);
+  function tab(auto) {
+    el('source').hidden=auto;
+    el('auto').hidden=!auto;
+    el('source-tab').setAttribute('aria-pressed',String(!auto));
+    el('auto-tab').setAttribute('aria-pressed',String(auto));
+    panel.clear();
+  }
+  function updateSave() {
+    const changed=choices.history!=='current' || choices.tool!=='current' ||
+      el('check').checked!==prefs.config.enabled || el('zone').value.trim()!==prefs.config.timezone;
+    el('apply').disabled=!changed;
+    el('auto-tab').disabled=choices.history!=='current';
+    status('prefs-warning',choices.history!=='current'?
+      '切换会载入此文件独立的备份和报告。如已登录，请先退出同步。':prefs.warning || '');
+  }
+  function fill(config,mode) {
+    choices={history:mode, tool:mode};
+    el('history-path').textContent=config.history;
+    el('history-info').textContent=prefs.pinned ? '由启动环境指定，切换来源前请先移除该路径配置。' :
+      '可选择兼容的本机历史 JSON。仅切换面板读取来源。';
+    el('history-tools').hidden=prefs.pinned;
+    el('tool-path').textContent=config.tool || '尚未选择程序';
+    el('check').checked=config.enabled;
+    el('zone').value=config.timezone;
+    el('zones').replaceChildren(...prefs.zones.map(zone=>new Option(zone,zone)));
+    for(const [field,key] of [['backup','auto'],['week','week'],['month','month']]){
+      el(field).checked=!!prefs.automation?.[key];
+      el(field).disabled=!prefs.automation;
+    }
+    el('update-row').hidden=!updates?.enabled;
+    el('update').checked=!!updates?.autoCheck;
+    updateSave();
+  }
+  entry.addEventListener('click',()=>panel.open(async()=>{
+    tab(false);
+    el('source').hidden=true;
+    el('source-tab').disabled=el('auto-tab').disabled=true;
+    status('prefs-warning','');
+    [prefs,updates]=await Promise.all([panelRequest('/settings/status'),
+      panelRequest('/updates/status').catch(()=>null)]);
+    fill(prefs.config,'current');
+    el('source-tab').disabled=el('source').hidden=false;
+  }));
+  el('source-tab').addEventListener('click',()=>tab(false));
+  el('auto-tab').addEventListener('click',()=>tab(true));
+  el('check').addEventListener('change',updateSave);
+  el('zone').addEventListener('input',updateSave);
+  el('reset').addEventListener('click',()=>{panel.clear();fill(prefs.defaults,'default');});
+  el('default-history').addEventListener('click',()=>{
+    choices.history='default';
+    el('history-path').textContent=prefs.defaults.history;
+    el('history-info').textContent='保存后使用默认来源。';
+    updateSave();
+  });
+  function select(field,detect=false) {
+    panel.run(async()=>{
+      const picked=await post(detect?'detect':'select',detect?{}:{field});
+      if (picked.cancelled) return;
+      choices[field]=picked.choice;
+      el(field+'-path').textContent=picked.path;
+      if (field==='history') {
+        const {first,last,days,rows}=picked.summary;
+        el('history-info').textContent=days ? first+' 至 '+last+' · '+days+' 天 · '+showNumber(rows)+' 条' : '此文件尚无记录。';
+      }
+      updateSave();
+      status('prefs-result',field==='tool' ? '已找到程序。请核对路径，勾选离线核对并保存。' : '文件已验证，保存后生效。');
+    });
+  }
+  el('pick-history').addEventListener('click',()=>select('history'));
+  el('pick-tool').addEventListener('click',()=>select('tool'));
+  el('detect').addEventListener('click',()=>select('tool',true));
+  el('apply').addEventListener('click',()=>panel.run(async()=>{
+    prefs=await post('apply',{...choices,enabled:el('check').checked,timezone:el('zone').value.trim()});
+    fill(prefs.config,'current');
+    await chooseDevice('local',true);
+    await refreshSync();
+    status('prefs-result','设置已应用。'+(prefs.config.enabled?'首次离线核对在后台进行。':''));
+  }));
+  for (const [field,key] of [['backup','auto'],['week','week'],['month','month'],['update','autoCheck']]){
+    el(field).addEventListener('change',event=>{
+      const value=event.target.checked;
+      panel.run(async()=>{
+        try {
+          if (field==='update') {
+            await panelRequest('/updates/settings',{autoCheck:value},{'X-Update-Token':updates.token});
+            updates.autoCheck=value;
+          } else prefs.automation=await post('automation',{[key]:value});
+          status('prefs-result','自动任务设置已保存。');
+        } catch(error){el(field).checked=!value;throw error;}
+      });
+    });
+  }
+})();
+
+(() => {
+  const el=name=>byId('report-'+name);
+  const panel=localPanel(el('entry'),el('dialog'),'report');
+  let kind='week', token='', current=null;
+  const post=(action,body)=>panelRequest('/library/'+action,body,{'X-Library-Token':token});
+  const fmt=new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'short'});
+  function ranking(id, rows, total) {
+    const list=el(id);
+    el(id+'-count').textContent=rows.length+' 项'+(rows.length>4?' · 可滚动查看':'');
+    list.replaceChildren(...rows.map(row=>{
+      const line=element('div','report-rank');
+      const track=element('div','report-track'), bar=element('i');
+      bar.style.width=(total ? row.tokens/total*100 : 0)+'%';
+      track.append(bar);
+      line.append(element('span','',row.name),element('span','',showNumber(row.tokens)),
+        element('span','',total ? percent(row.tokens,total) : '—'),track);
+      return line;
+    }));
+    list.scrollTop=0;
+  }
+  function render(data) {
+    const r=current=data.report;
+    el('week').setAttribute('aria-pressed',String(kind==='week'));
+    el('month').setAttribute('aria-pressed',String(kind==='month'));
+    const choices=data.dates.map(day=>{
+      const start=new Date(day+'T00:00:00Z');
+      start.setUTCDate(start.getUTCDate()+6);
+      const text=kind==='month' ? day.slice(0,7) : day+' 至 '+start.toISOString().slice(5,10);
+      return new Option(text,day);
+    });
+    el('period').replaceChildren(...choices);
+    el('period').hidden=el('content').hidden=el('export').hidden=!r;
+    el('refresh').textContent=r?'重新生成':'生成报告';
+    el('mode').textContent=(data.enabled?'自动生成已开启':'自动生成已关闭')+' · 仅统计本机已结束的自然周期';
+    status('report-empty',r?'':'暂无已生成的报告。可手动汇总最近 12 个已结束周期中有记录的日期。');
+    status('report-error',data.problem || '');
+    if (!r) return;
+    el('period').value=r.first;
+    el('tokens').textContent=showNumber(r.tokens)+' Token';
+    el('coverage').textContent=r.recorded+' / '+r.days+' 天有记录';
+    el('mean').textContent=compact(r.average);
+    el('mean').title=showNumber(r.average)+' Token';
+    el('peak').textContent=compact(r.peak.tokens);
+    el('peak').title=r.peak.date+' · '+showNumber(r.peak.tokens)+' Token';
+    el('change').textContent=r.change===null ? '—' :
+      (r.change>0?'+':r.change<0?'−':'')+percent(Math.abs(r.change),1);
+    const prior=r.priorDays ? '上期日均 '+compact(r.priorAverage)+'（'+r.priorDays+' 天有记录）' : '上期无记录';
+    const share=r.tokens ? '，占本期 '+percent(r.peak.tokens,r.tokens) : '';
+    el('summary').textContent='峰值出现在 '+r.peak.date+share+'。'+prior+'。缺失日期不计入日均。';
+    ranking('models',r.models,r.tokens);
+    ranking('sources',r.sources,r.tokens);
+    const coverage=r.rowCount ? '覆盖 '+r.verifiedRows+' / '+r.rowCount+' 条记录。' : '';
+    el('cache').textContent=r.cacheShare===null?'暂无可核对缓存占比的输入记录。':
+      '缓存读取 '+showNumber(r.cached)+' Token，占已核对输入的 '+percent(r.cached,r.verifiedInput)+'。'+coverage;
+    el('cache').title=r.verifiedInput ? '已核对输入 '+showNumber(r.verifiedInput)+' Token' : '';
+    el('rule').textContent=r.median===null ? '正用量日期不足 3 天，暂不判断。' :
+      '正用量日中位数 '+showNumber(r.median)+' Token。达到两倍或不超过一半时标记。'+
+      (r.anomalies.length?'共 '+r.anomalies.length+' 天。':'本期无明显波动。');
+    el('anomalies').replaceChildren(...r.anomalies.map(item=>{
+      const row=element('div','line');
+      row.append(element('span','',item.date),element('span','',showNumber(item.tokens)+' Token'),
+        element('span',item.high?'high':'low',item.high?'偏高':'偏低'));
+      return row;
+    }));
+    el('anomalies').scrollTop=0;
+    el('time').textContent='生成于 '+fmt.format(new Date(r.generated));
+  }
+  async function read(next, first=null, generate=false) {
+    const data=await post(generate?'generate':'reports',{kind:next,first});
+    kind=next;
+    render(data);
+  }
+  el('entry').addEventListener('click',()=>panel.open(async()=>{
+    current=null;
+    el('period').hidden=el('content').hidden=el('export').hidden=el('open').hidden=true;
+    token=(await panelRequest('/library/status')).token;
+    await read(kind);
+  }));
+  for(const name of ['week','month']) el(name).addEventListener('click',()=>panel.run(()=>read(name)));
+  el('period').addEventListener('change',()=>panel.run(async()=>{
+    try {await read(kind,el('period').value);}
+    catch(error){el('period').value=current?.first || '';throw error;}
+  }));
+  el('refresh').addEventListener('click',()=>panel.run(async()=>{
+    await read(kind,null,true);
+    if (current) status('report-result','已核对最近 12 个周期，显示最近一期。');
+  }));
+  el('export').addEventListener('click',()=>panel.run(async()=>{
+    const result=await post('report-export',{kind,first:current.first});
+    status('report-result','已保存 '+result.name);
+    el('open').hidden=false;
+  }));
+  el('open').addEventListener('click',()=>panel.run(()=>post('open',{})));
+})();
+
 // The library is local-only. It never reads the sync session or writes to the collector.
 (() => {
   const dialog = byId('library-dialog'), entry = byId('library-entry');
@@ -1799,7 +2178,10 @@ async function refreshUsage() {
     const data=await readJSON(usageUrl(),error=>{
       if (usageRequest !== request) return;
       failure = error?.collector;
-      if (usageScope==='local') byId('library-entry').hidden=demoMode || !error?.library_enabled;
+      if (usageScope==='local') {
+        byId('library-entry').hidden=byId('report-entry').hidden=demoMode || !error?.library_enabled;
+        byId('settings-entry').hidden=demoMode || !error?.settings_enabled;
+      }
       if (typeof error?.window_controls === 'boolean') setWindowControls(error.window_controls);
     },request);
     if (usageRequest !== request) return;
@@ -1810,7 +2192,8 @@ async function refreshUsage() {
     }
     const next=normalize(data);
     if (usageScope==='local') {
-      byId('library-entry').hidden=demoMode || !data.library_enabled;
+      byId('library-entry').hidden=byId('report-entry').hidden=demoMode || !data.library_enabled;
+      byId('settings-entry').hidden=demoMode || !data.settings_enabled;
       const message = data.recovered_rows === null ? '恢复记录不可读，仅显示原始用量。' :
         data.recovered_rows ? '本机已从备份补齐 '+showNumber(data.recovered_rows)+' 条记录。' : '';
       status('library-notice',(data.partial_source?'原始历史不完整。':'')+message);

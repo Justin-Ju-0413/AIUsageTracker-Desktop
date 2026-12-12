@@ -1,8 +1,10 @@
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "overlay"))
 import dashboard as app
@@ -123,6 +125,25 @@ class LocalReportTests(unittest.TestCase):
             self.library.action("/library/generate",{"kind":"year"})
         self.library.make_reports()
         self.assertEqual(len(self.library.reports("week")["dates"]),1)
+
+    def test_worker_generates_when_backup_is_off_and_keeps_disabled_month_empty(self):
+        self.add("2024-02-27", 100)
+        self.library.automation({"auto":False,"month":False})
+        ready=threading.Event()
+        original=self.library.make_reports
+        def emit():
+            original()
+            ready.set()
+        with patch.object(self.library,"make_reports",side_effect=emit):
+            self.library.start()
+            try:
+                self.assertTrue(ready.wait(4))
+            finally:
+                self.library.stop_event.set()
+                self.library.worker.join(timeout=2)
+        self.assertFalse(self.library.status()["backups"])
+        self.assertEqual(self.library.reports("week")["report"]["tokens"],100)
+        self.assertFalse(self.library.reports("month")["dates"])
 
 
 if __name__ == "__main__":

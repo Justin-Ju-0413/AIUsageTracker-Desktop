@@ -22,20 +22,53 @@ function installFixture() {
         {date:'2026-12-06',history_tokens:10,report_tokens:10}]}},
     status: {configured:true, signedIn:false, enabled:false, phase:'idle', devices:[], token:'fixture'},
     library:{token:'local-fixture',auto:true,backups:[{id:7,kind:'auto',created:'2026-12-09T03:00:00Z',valid:false}]},
+    prefs:{token:'preferences',pinned:false,config:{history:'fixture.json',tool:'',timezone:'Asia/Shanghai',enabled:false},
+      automation:{auto:true,week:true,month:true},zones:['Asia/Shanghai','UTC']},
     exports:[],
     posts: [], devicesRead: [],
   };
   const f = window.fixture;
+  f.prefs.defaults={...f.prefs.config};
   Date.now = () => f.now;
   window.fetch = async (url, options = {}) => {
     const {pathname, searchParams} = new URL(url, 'http://fixture.invalid');
     const s = f.status;
     let data = {};
+    if (pathname.startsWith('/settings/')) {
+      if (pathname==='/settings/status') return Response.json(f.prefs);
+      if (options.method!=='POST' || options.headers['X-Settings-Token']!==f.prefs.token) throw Error('settings token');
+      const body=JSON.parse(options.body);
+      if (pathname==='/settings/automation') return Response.json(Object.assign(f.prefs.automation,body));
+      if (pathname==='/settings/detect') return Response.json({path:'ccusage.exe',choice:'verified'});
+      if (pathname==='/settings/select') return Response.json({path:'new.json',choice:'picked',
+        summary:{first:'2026-10-01',last:'2026-10-09',days:9,rows:42}});
+      if (pathname==='/settings/apply') {
+        if (body.history!=='picked' || body.tool!=='verified') throw Error('raw path sent by panel');
+        f.prefs.config={history:'new.json',tool:'ccusage.exe',timezone:body.timezone,enabled:body.enabled};
+        return Response.json(f.prefs);
+      }
+      throw Error(pathname);
+    }
     if (pathname.startsWith('/library/')) {
       const library=f.library;
       if (pathname==='/library/status') return Response.json(library);
       if (options.method!=='POST' || options.headers['X-Library-Token']!==library.token) throw Error('library token');
       const body=JSON.parse(options.body);
+      if (['/library/reports','/library/generate'].includes(pathname)) {
+        const weekly=body.kind==='week';
+        const dates=weekly?['2026-11-30','2026-11-23']:['2026-11-01'];
+        if (!weekly && !f.generated && pathname==='/library/reports')
+          return Response.json({enabled:true,report:null,dates:[]});
+        if (!weekly) f.generated=true;
+        const first=body.first || dates[0], tokens=first===dates[0]?500:100;
+        return Response.json({enabled:f.prefs.automation[body.kind],dates,report:{
+          first,days:weekly?7:30,recorded:5,tokens,average:tokens/5,priorDays:3,priorAverage:50,change:weekly?1:null,
+          peak:{date:first,tokens:200},cacheShare:weekly?0.8:null,verifiedInput:200,cached:160,
+          median:60,anomalies:[{date:first,tokens:200,high:true}],generated:f.recent,
+          models:[{name:'<b>demo</b>',tokens}],sources:[{name:'codex',tokens}]
+        }});
+      }
+      if (pathname==='/library/report-export') return Response.json({name:'fixture-'+body.first+'.md'});
       if (pathname==='/library/settings') library.auto=body.auto;
       else if (pathname==='/library/backup') library.backups.unshift({id:8,kind:'manual',valid:true,
         created:f.recent,days:2,rows:5,tokens:410,first:'2026-12-01',last:'2026-12-02'});
@@ -99,8 +132,8 @@ function installFixture() {
       data = {today, days, window_controls:false, history_start:'2025-01-01',
         history_updated_at:start ? f.annual : f.recent};
       if (pathname === '/analytics.json' && !start) {
-        if (f.broken) return Response.json({collector:{state:'missing'},library_enabled:true},{status:503});
-        Object.assign(data,{collector:f.collector,codex_check:f.check,library_enabled:true,
+        if (f.broken) return Response.json({collector:{state:'missing'},library_enabled:true,settings_enabled:true},{status:503});
+        Object.assign(data,{collector:f.collector,codex_check:f.check,library_enabled:true,settings_enabled:true,
           recovered_rows:f.library.lastRecovery ? 3 : 0});
       }
     } else if (pathname === '/data.json') data = {quotas:[]};
@@ -130,6 +163,34 @@ async function exercisePanel() {
     document.querySelector('[data-chart="'+name+'"]').click();
     await settle();
   };
+  await click('settings-entry');
+  await click('prefs-auto-tab');
+  await click('prefs-week');
+  check(!f.prefs.automation.week && f.prefs.automation.month,'report toggle changed wrong type');
+  await click('prefs-source-tab');
+  await click('prefs-detect');
+  check(!el('prefs-check').checked && el('prefs-tool-path').textContent==='ccusage.exe','detect enabled tool');
+  await click('prefs-check');
+  await click('prefs-pick-history');
+  check(el('prefs-history-info').textContent.includes('42 条') && f.prefs.config.history==='fixture.json','selection wrote before save');
+  el('prefs-zone').value='UTC';
+  await click('prefs-apply');
+  check(f.prefs.config.enabled && f.prefs.config.timezone==='UTC' && f.prefs.config.history==='new.json','preferences not applied');
+  await click('prefs-close');
+  await click('report-entry');
+  check(el('report-mode').textContent.includes('已关闭') && el('report-tokens').textContent==='500 Token','weekly report');
+  check(el('report-change').textContent==='+100%' && el('report-cache').textContent.includes('80%'),'report metrics');
+  check(!el('report-models').querySelector('b') && el('report-anomalies').textContent.includes('偏高'),'report rendering');
+  await select('report-period','2026-11-23');
+  check(el('report-tokens').textContent==='100 Token','report date selection');
+  await click('report-export');
+  check(el('report-result').textContent.includes('2026-11-23.md'),'export wrong report');
+  await click('report-month');
+  check(el('report-content').hidden && !el('report-empty').hidden,'missing report showed old data');
+  await click('report-refresh');
+  check(!el('report-content').hidden && el('report-change').textContent==='—' &&
+    el('report-cache').textContent.includes('暂无'),'monthly report fabricated a share');
+  await click('report-close');
   await click('composition-toggle');
   check(part('cached')==='80' && part('fresh')==='10' && part('unknownInput')==='40' &&
     part('output')==='30' && part('unsplit')==='15', 'incorrect composition');
@@ -361,7 +422,7 @@ const browsers = process.env.CHROME_PATH ? [['Custom Chromium',process.env.CHROM
   ['Chrome',path.join(process.env.ProgramFiles || '', 'Google/Chrome/Application/chrome.exe')],
 ];
 for (const [name,browser] of browsers) {
-  test(name+' — backups, recovery, exports, heatmap, Token breakdown and offline sync', async () => {
+  test(name+' — preferences, local reports, backups, exports, heatmap and offline sync', async () => {
     assert.ok(fs.existsSync(browser), 'Missing '+name+'. Set CHROME_PATH to test one browser locally.');
     await runBrowser(browser);
   });
