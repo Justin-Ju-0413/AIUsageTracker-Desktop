@@ -25,7 +25,8 @@ from dashboard import StaticReleaseSource
 from ota_release import LATEST_URL, RELEASES_URL, IncompatibleRelease, RateLimited, ReleaseError, _GitHubRedirect
 
 
-TARGET = "v0.2.2"
+BASELINE = "v0.2.2"
+TARGET = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
 LATEST_MANIFEST = f"{RELEASES_URL}/latest/download/{RELEASE_MANIFEST_ASSET}"
 TAG_MANIFEST = f"{RELEASES_URL}/download/{TARGET}/{RELEASE_MANIFEST_ASSET}"
 CDN_MANIFEST = "https://release-assets.githubusercontent.com/fixtures/manifest"
@@ -132,7 +133,7 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
             temp = Path(temporary).resolve()
             app = temp / "portable"
             app.mkdir()
-            current, _ = build_package("v0.2.1", temp / "baseline")
+            current, _ = build_package(BASELINE, temp / "baseline")
             archive, checksum = build_package(TARGET, temp / "candidate")
             github = GitHubFixture(archive.with_name(RELEASE_MANIFEST_ASSET).read_bytes())
             for path in (archive, checksum):
@@ -162,7 +163,7 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
                 test_socket.bind(("127.0.0.1", 0))
                 port = test_socket.getsockname()[1]
             nonce = secrets.token_urlsafe(32)
-            identities = [("v0.2.1", nonce)]
+            identities = [(BASELINE, nonce)]
             with patch.dict(os.environ, {
                 "LOCALAPPDATA": str(local_data), "APPDATA": str(roaming),
                 "AI_USAGE_TRACKER_HISTORY": str(roaming / "token-usage-widget" / "history.json"),
@@ -170,13 +171,13 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
             }):
                 initial = ota._launch(store, store.runtime(), nonce, port)
                 try:
-                    self.assertTrue(ota._wait_for_dashboard(initial, port, "v0.2.1", nonce))
+                    self.assertTrue(ota._wait_for_dashboard(initial, port, BASELINE, nonce))
                     store.stage(source, release)
                     target, nonce = self.apply(store, port, identities, TARGET, nonce)
                     self.assertEqual(store.runtime(), store.locate(target))
-                    self.assertEqual(store.view()["previous"], "v0.2.1")
-                    version, nonce = self.apply(store, port, identities, "v0.2.1", nonce, rollback=True)
-                    self.assertEqual(version, "v0.2.1")
+                    self.assertEqual(store.view()["previous"], BASELINE)
+                    version, nonce = self.apply(store, port, identities, BASELINE, nonce, rollback=True)
+                    self.assertEqual(version, BASELINE)
                     self.assertEqual(store.runtime(), app)
                     self.assertEqual(store.view()["previous"], target)
                     self.assertEqual({path: path.read_bytes() for path in sentinels}, sentinels)

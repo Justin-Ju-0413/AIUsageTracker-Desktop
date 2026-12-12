@@ -1,11 +1,13 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {execFileSync} = require('node:child_process');
+const {spawn} = require('node:child_process');
+const {randomUUID} = require('node:crypto');
+const http = require('node:http');
+const {once} = require('node:events');
 const fs = require('node:fs');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
-const {pathToFileURL} = require('node:url');
 const test = require('node:test');
 
 // Installed before the dashboard scripts so every request stays in the fixture.
@@ -135,30 +137,57 @@ async function exercisePanel() {
   check(f.posts.join(',') === '/sync/login,/sync/enable,/sync/rename,/sync/now,/sync/logout', 'unexpected sync operations');
 }
 
-test('offline sync panel, retry deadline, calendar cache and account controls', () => {
-  const browser = process.env.CHROME_PATH || [
-    path.join(process.env['ProgramFiles(x86)'] || '', 'Microsoft/Edge/Application/msedge.exe'),
-    path.join(process.env.ProgramFiles || '', 'Google/Chrome/Application/chrome.exe'),
-  ].find(file => fs.existsSync(file));
-  assert.ok(browser, 'Set CHROME_PATH to a Chromium browser');
-  const dir = fs.mkdtempSync(path.join(tmpdir(), 'sync-ui-'));
-  try {
-    const overlay = path.join(__dirname,'../overlay');
-    let html = fs.readFileSync(path.join(overlay,'dashboard.html'),'utf8');
-    for (const asset of ['usage_charts.js','update_ui.js','logo.png']) {
-      fs.copyFileSync(path.join(overlay,asset),path.join(dir,asset));
-      html = html.replaceAll('="/'+asset+'"','="./'+asset+'"');
-    }
-    html = html.replace('<head>', () => '<head><script>('+installFixture+')()</script>');
-    html = html.replace('</body>', () => '<output id="result">pending</output><script>('+
-      exercisePanel+')().then(()=>result.textContent="passed", e=>result.textContent=e.message)</script></body>');
-    const page = path.join(dir,'panel.html');
-    fs.writeFileSync(page,html);
-    const dom = execFileSync(browser,['--headless','--disable-gpu','--disable-background-networking','--no-first-run',
-      '--user-data-dir='+path.join(dir,'profile'),'--virtual-time-budget=5000','--dump-dom',pathToFileURL(page).href],
-    {encoding:'utf8', timeout:40000, windowsHide:true, stdio:['ignore','pipe','pipe']});
-    assert.equal(dom.match(/<output id="result">([^<]*)<\/output>/)?.[1], 'passed');
-  } finally {
-    fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:150});
+// On Windows a launcher may hand off to another process and exit with empty stdout.
+// Wait for assertions from the isolated page instead of treating launcher exit as a pass.
+async function runBrowser(browser) {
+  const overlay = path.join(__dirname,'../overlay');
+  const receipt = '/result/'+randomUUID();
+  let html = fs.readFileSync(path.join(overlay,'dashboard.html'),'utf8');
+  html = html.replace('<head>', () => '<head><script>('+installFixture+')()</script>');
+  html = html.replace('</body>', () => '<script>('+exercisePanel+')().then(()=>"passed",e=>e.message)'+
+    '.then(message=>navigator.sendBeacon("'+receipt+'",message))</script></body>');
+  const files = new Map([['/', ['text/html; charset=utf-8',html]]]);
+  for (const asset of ['usage_charts.js','update_ui.js','logo.png']) {
+    files.set('/'+asset,[asset.endsWith('.png') ? 'image/png' : 'text/javascript',fs.readFileSync(path.join(overlay,asset))]);
   }
-});
+  const {promise,resolve,reject} = Promise.withResolvers();
+  const server = http.createServer((req,res)=>{
+    if (req.method === 'POST' && req.url === receipt && Number(req.headers['content-length']) <= 2048) {
+      let value = '';
+      req.setEncoding('utf8').on('data',chunk=>{value+=chunk;});
+      req.on('end',()=>{res.writeHead(204).end(); resolve(value);});
+    } else if (req.method === 'GET' && files.has(req.url)) {
+      const [type,body] = files.get(req.url);
+      res.writeHead(200,{'Content-Type':type}).end(body);
+    } else res.writeHead(404).end();
+  });
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'sync-ui-'));
+  let timer;
+  try {
+    server.listen(0,'127.0.0.1');
+    await once(server,'listening');
+    const child = spawn(browser,['--headless','--disable-gpu','--disable-background-networking','--no-first-run',
+      '--user-data-dir='+path.join(dir,'profile'),'--window-size=420,700','--virtual-time-budget=5000','--dump-dom',
+      'http://127.0.0.1:'+server.address().port+'/'],{windowsHide:true,stdio:'ignore',timeout:40000});
+    child.on('error',reject);
+    child.on('exit',code=>{if (code) reject(Error('Browser exited with code '+code));});
+    timer = setTimeout(()=>reject(Error('No result from isolated sync panel')),40000);
+    assert.equal(await promise, 'passed');
+  } finally {
+    clearTimeout(timer);
+    server.close();
+    server.closeAllConnections();
+    await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:10,retryDelay:150});
+  }
+}
+
+const browsers = process.env.CHROME_PATH ? [['Custom Chromium',process.env.CHROME_PATH]] : [
+  ['Edge',path.join(process.env['ProgramFiles(x86)'] || '', 'Microsoft/Edge/Application/msedge.exe')],
+  ['Chrome',path.join(process.env.ProgramFiles || '', 'Google/Chrome/Application/chrome.exe')],
+];
+for (const [name,browser] of browsers) {
+  test(name+' — offline sync, differences, rename, retry and logout', async () => {
+    assert.ok(fs.existsSync(browser), 'Missing '+name+'. Set CHROME_PATH to test one browser locally.');
+    await runBrowser(browser);
+  });
+}
