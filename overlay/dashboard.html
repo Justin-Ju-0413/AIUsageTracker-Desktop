@@ -55,6 +55,19 @@ main {flex:1;min-height:0;overflow:auto;padding:0 17px 13px;scrollbar-gutter:sta
 .minor,.section-aside,.axis,.quota-meta {font-size:10.5px;color:var(--soft)}
 .usage-meta {padding:6px 0 0;display:flex;justify-content:space-between;gap:2px 10px;flex-wrap:wrap}
 .usage-meta .attention {color:var(--amber);font-weight:650}
+#collector-toggle {display:inline-flex;gap:5px;align-items:center;padding:0;color:var(--clay);font-weight:600}
+#collector-toggle::after {content:"";width:5px;height:5px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-1px) rotate(45deg)}
+#collector-toggle[aria-expanded=true]::after {transform:translateY(2px) rotate(225deg)}
+#collector-panel {margin-top:6px;padding:9px 11px;background:var(--wash);border-radius:6px;font-size:12px;overflow-wrap:anywhere}
+#collector-panel dl {display:grid;grid-template-columns:auto 1fr;gap:5px 12px;margin:0}
+#collector-panel dt {color:var(--soft)}
+#collector-panel dd {margin:0;font-variant-numeric:tabular-nums}
+#collector-panel .notice {font-size:11px}
+#collector-panel .table-scroll {max-height:145px;overflow:auto;margin-top:7px}
+#collector-panel table {width:100%;font-size:11px;border-collapse:collapse;font-variant-numeric:tabular-nums}
+#collector-panel th,#collector-panel td {text-align:right;padding:4px 2px;border-top:1px solid var(--rule)}
+#collector-panel th {position:sticky;top:0;background:var(--wash)}
+#collector-panel :is(th,td):first-child {text-align:left;white-space:nowrap}
 section.block {padding:11px 0;border-bottom:1px solid var(--rule)}
 .section-head,.detail-head,.line {justify-content:space-between}
 .section-head {margin-bottom:7px}
@@ -190,7 +203,23 @@ button.pie-key:hover {background:var(--wash)}
     <p id="history-stamp" class="minor" title="历史采集时间">采集时间未知</p>
     <p class="minor" title="总量按各来源记录汇总">Codex 总量含缓存读取</p>
     <p id="codex-check" class="minor" role="status">Codex 暂不可核验</p>
+    <button id="collector-toggle" class="minor" aria-controls="collector-panel" aria-expanded="false" hidden>采集诊断</button>
   </div>
+  <section id="collector-panel" aria-label="本机采集诊断" hidden>
+    <dl>
+      <dt>历史记录</dt><dd id="collector-history"></dd>
+      <dt>Codex 文件</dt><dd id="collector-feed"></dd>
+      <dt>今日核对</dt><dd id="collector-today"></dd>
+      <dt id="collector-range-label">历史核对</dt><dd id="collector-range"></dd>
+    </dl>
+    <div class="table-scroll" id="collector-differences" hidden>
+      <table aria-label="Codex 已结束日期的用量差异，单位 Token">
+        <thead><tr><th>日期</th><th>采集</th><th>离线</th><th>差异</th></tr></thead>
+        <tbody id="collector-rows"></tbody>
+      </table>
+    </div>
+    <p class="notice" id="collector-hint" hidden></p>
+  </section>
   <p id="status-usage" class="notice" role="status" hidden></p>
   <section class="block" aria-label="订阅额度">
     <div class="section-head"><h2>订阅额度</h2><span class="section-aside" id="quota-aside"></span></div>
@@ -397,7 +426,8 @@ function normalize(data, range) {
     today:data.today, updated:String(data.updated || ''), days,
     historyStart:typeof data.history_start === 'string' && isoDay.test(data.history_start) ? data.history_start :
       (days.find(day=>day.has_records)?.date || null),
-    historyUpdatedAt:data.history_updated_at ?? null, codexCheck:data.codex_check ?? null
+    historyUpdatedAt:data.history_updated_at ?? null, codexCheck:data.codex_check ?? null,
+    collector:data.collector ?? null
   };
 }
 const selectedRows = day => state.source ? day.rows.filter(r => r.source_id === state.source) : day.rows;
@@ -438,6 +468,80 @@ function preserveView(update) {
   const scroller = byId('content'), top = scroller.scrollTop, anchor = focusAnchor();
   update(); restoreFocus(anchor); scroller.scrollTop = top;
 }
+byId('collector-toggle').addEventListener('click',()=>{
+  const panel = byId('collector-panel');
+  panel.hidden = !panel.hidden;
+  byId('collector-toggle').setAttribute('aria-expanded',String(!panel.hidden));
+});
+function fillCollector() {
+  const local = usageScope === 'local', collector = local && state.collector;
+  const toggle = byId('collector-toggle'), panel = byId('collector-panel');
+  toggle.hidden = !collector;
+  if (!collector) {
+    panel.hidden = true;
+    toggle.setAttribute('aria-expanded','false');
+    byId('collector-rows').replaceChildren();
+    for (const name of ['history','feed','today','range','hint']) byId('collector-'+name).textContent = '';
+    return;
+  }
+  const feed = collector.feed || {}, check = state.codexCheck || {}, closed = check.completed;
+  const failures = {
+    missing:'未找到历史文件，请检查采集器是否已启动以及历史路径是否正确。',
+    unreadable:'历史文件暂不可读，请检查文件权限后刷新。',
+    invalid:'历史记录格式异常，请检查采集器输出后刷新。',
+    disconnected:'面板暂时无法确认最新采集状态。'
+  };
+  const failure = failures[collector.state];
+  const minutes = Math.floor(collector.age_seconds/60);
+  const elapsed = minutes < 1 ? '刚刚更新' : minutes < 60 ? minutes+' 分钟前更新' :
+    Math.floor(minutes/60)+' 小时 '+minutes%60+' 分钟前更新';
+  const history = {recent:elapsed,quiet:elapsed,clock:'采集时间晚于系统时间',undated:'历史未记录采集时间'};
+  byId('collector-history').textContent = failure || history[collector.state] || '时间未知';
+  const feedLabel = {
+    consumed:'已读到文件末尾',pending:'还有 '+showNumber(feed.pending_bytes)+' 字节待读',
+    rebuilding:'文件已缩短，等待读取位置重置',missing:'未找到已登记的文件',
+    unreadable:'暂时无法读取文件状态'
+  };
+  const feedTime = timeLabel(feed.updated_at);
+  byId('collector-feed').textContent = failure ? '暂不可核验' :
+    (feedLabel[feed.state] || '无可核对的读取位置')+(feedTime ? ' · 更新于 '+feedTime : '');
+  const unavailable = {
+    disabled:'未启用。配置 ccusage 和采集时区后可核对。', incomplete:'对账配置不完整，请检查 ccusage 路径和时区。',
+    history:'本机历史暂不可读', command:'无法执行 ccusage，请检查路径和版本。',
+    timeout:'离线报告生成超时，将在下一轮重试。',report:'离线报告未通过完整性检查。'
+  };
+  const delta = check.delta;
+  const detail = Number.isSafeInteger(delta) && delta !== 0
+    ? '离线比采集'+(delta>0?'多 ':'少 ')+showNumber(Math.abs(delta))+' Token' : '';
+  const today = {
+    current:'逐模型用量一致', pending:detail ? detail+'，等待复核' : '等待首次核对',
+    different:detail || '总量相同，模型明细不同', lagging:detail || '采集落后于离线汇总'
+  };
+  byId('collector-today').textContent = failure ? '暂不可核验' :
+    today[check.state] || unavailable[check.reason] || '暂不可核验';
+  const differences = Array.isArray(closed?.differences) ? closed.differences : [];
+  byId('collector-range-label').hidden = byId('collector-range').hidden = !closed;
+  byId('collector-range').textContent = closed ? closed.first.slice(5)+' 至 '+closed.last.slice(5)+' · '+
+    (closed.recorded ? '有记录的日期中 '+closed.matched+'/'+closed.recorded+' 天一致' : '无可对比记录') : '';
+  byId('collector-differences').hidden = !differences.length;
+  const format = value=>Number.isSafeInteger(value) ? showNumber(value) : '—';
+  byId('collector-rows').replaceChildren(...differences.map(row=>{
+    const tr = element('tr'), a = row.history_tokens, b = row.report_tokens;
+    const diff = !Number.isSafeInteger(a) || !Number.isSafeInteger(b) ? '缺记录' :
+      a === b ? '模型不同' : (b>a?'+':'')+showNumber(b-a);
+    for (const value of [row.date,format(a),format(b),diff]) tr.append(element('td','',value));
+    return tr;
+  }));
+  const hints = [];
+  if (!failure && check.state === 'lagging') hints.push(feed.state === 'pending'
+    ? 'Codex 文件尚未读完。若刷新后差额仍在，请检查采集器。' : '请检查 Codex 同步程序和采集时区。');
+  else if (!failure && collector.state === 'quiet') hints.push('空闲时历史可能不变。有新用量但记录未更新时，请检查采集器。');
+  if (differences.length) hints.push('差额为离线减采集，单位 Token。横线表示缺记录。');
+  status('collector-hint',hints.join(' '));
+  const attention = failure || collector.state === 'clock' || differences.length ||
+    ['missing','unreadable','rebuilding'].includes(feed.state) || ['lagging','different'].includes(check.state);
+  toggle.textContent = attention ? '采集诊断 · 待核对' : '采集诊断';
+}
 function fillMetrics() {
   const today = state.days.at(-1), recent = state.days.slice(-15);
   for (const [id,value] of [['kpi-today',amount(today.rows)],['kpi-all',recent.reduce((s,d)=>s+amount(d.rows),0)]]) {
@@ -458,13 +562,15 @@ function fillMetrics() {
   const checked = timeLabel(check?.checked_at);
   const discrepancy = Number.isSafeInteger(check?.delta) && check.delta > 0 ? check.delta : null;
   const results = {
-    current:'Codex 已核对', pending:'Codex 待再次核对', different:'Codex 用量与离线汇总不一致',
+    current:'今日 Codex 已核对', pending:'Codex 待再次核对', different:'Codex 用量与离线汇总不一致',
     lagging:'Codex 数据落后'+(discrepancy === null ? '' : ' · 少 '+showNumber(discrepancy)+' Token')
   };
-  const result = Object.hasOwn(results,check?.state) ? results[check.state] : 'Codex 暂不可核验';
+  const result = Object.hasOwn(results,check?.state) ? results[check.state] :
+    check?.reason === 'disabled' ? '' : 'Codex 暂不可核验';
   const checkNode = byId('codex-check');
   status('codex-check', cloudView ? '按各设备记录的自然日合计' : result+(checked ? ' · 核对 '+checked : ''));
   checkNode.classList.toggle('attention',check?.state === 'lagging' || check?.state === 'different');
+  fillCollector();
 }
 function fillSourceOptions() {
   const sources = new Map();
@@ -907,7 +1013,8 @@ function chooseDevice(scope) {
   preserveView(()=>{
     clearPeriodSelection();
     Object.assign(state,{days:[],calendarData:null,calendarFailure:'',hasUsage:false,source:'',sourceName:'',
-      today:'',updated:'',historyStart:null,historyUpdatedAt:null,codexCheck:null});
+      today:'',updated:'',historyStart:null,historyUpdatedAt:null,codexCheck:null,collector:null});
+    fillCollector();
     for (const id of ['kpi-today','kpi-all']) {
       byId(id).textContent='—';
       byId(id).title='';
@@ -1158,8 +1265,11 @@ async function refreshUsage() {
   if (usageRequest) usageRequest.abort();
   const request = new AbortController();
   usageRequest = request;
+  let failure = null;
   try {
     const data=await readJSON(usageUrl(),error=>{
+      if (usageRequest !== request) return;
+      failure = error?.collector;
       if (typeof error?.window_controls === 'boolean') setWindowControls(error.window_controls);
     },request);
     if (usageRequest !== request) return;
@@ -1178,6 +1288,12 @@ async function refreshUsage() {
     await refreshCalendar();
   } catch {
     if (usageRequest !== request) return;
+    if (usageScope === 'local') {
+      state.collector = failure || {state:'disconnected'};
+      state.codexCheck = null;
+      status('codex-check','');
+      fillCollector();
+    }
     const lastRead = state.updated ? '（上次读取于 '+state.today+' '+state.updated+'）' : '';
     status('status-usage',state.hasUsage ? '用量读取失败，保留上次数据'+lastRead+'。' : '暂时无法读取用量，可点击刷新重试。');
     if(!state.hasUsage) {

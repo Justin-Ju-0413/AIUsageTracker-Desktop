@@ -1,5 +1,6 @@
 import json
 import sys
+import tempfile
 import threading
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -93,6 +94,54 @@ class AnalyticsTests(unittest.TestCase):
         self.assertIsNone(dashboard.build_analytics_payload({"days": {}}, now)["history_updated_at"])
 
 
+class CollectorTests(unittest.TestCase):
+    def test_history_timestamps_distinguish_quiet_clock_skew_and_missing(self):
+        now = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+        for age, expected in ((0, "recent"), (299, "recent"), (300, "quiet"), (-90, "clock")):
+            history = {"lastUpdated": int((now.timestamp() - age) * 1000)}
+            with self.subTest(age=age):
+                state = dashboard.collector_status(history, now)
+                self.assertEqual(state["state"], expected)
+                self.assertEqual(state["age_seconds"], max(0, age))
+        for bad in (None, -1, True, "now", 10**200):
+            self.assertEqual(dashboard.collector_status({"lastUpdated": bad}, now)["state"], "undated")
+
+    def test_feed_reports_remaining_bytes_without_exposing_paths_or_reading_events(self):
+        with tempfile.TemporaryDirectory() as root:
+            history = Path(root) / "history.json"
+            feed = history.parent / "codex-sync" / "feed" / "rollout-ccusage.jsonl"
+            feed.parent.mkdir(parents=True)
+            def snapshot(offset):
+                return dashboard.feed_status({"fileOffsets": {"codex": {str(feed): offset}}}, history)
+            self.assertEqual(snapshot(0), {"state": "missing"})
+            feed.write_bytes(b"test log")
+            pending = snapshot(3)
+            self.assertEqual((pending["state"], pending["pending_bytes"]), ("pending", 5))
+            self.assertNotIn(root, str(pending))
+            self.assertEqual(snapshot(8)["state"], "consumed")
+            self.assertEqual(snapshot(9)["state"], "rebuilding")
+            for offset in (True, -1, "8"):
+                self.assertEqual(snapshot(offset)["state"], "unknown")
+            with patch.object(Path, "stat", side_effect=PermissionError("private path")):
+                self.assertEqual(snapshot(0), {"state": "unreadable"})
+
+    def test_arbitrary_offsets_never_trigger_filesystem_access(self):
+        with patch.object(Path, "stat", side_effect=AssertionError("unexpected file probe")):
+            for offsets in (None, [], {"codex": [1]}, {"codex": {"elsewhere/rollout-ccusage.jsonl": 3}}):
+                result = dashboard.feed_status({"fileOffsets": offsets}, "history.json")
+                self.assertEqual(result, {"state": "unknown"})
+
+    def test_classify_missing_and_damaged_files_and_accept_bom(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "history.json"
+            with patch.object(dashboard, "HISTORY", str(path)):
+                self.assertEqual(dashboard.read_history()["_error"], "missing")
+                path.write_text("{", encoding="utf-8")
+                self.assertEqual(dashboard.read_history()["_error"], "invalid")
+                path.write_text('{"days":{}}', encoding="utf-8-sig")
+                self.assertEqual(dashboard.read_history(), {"days": {}})
+
+
 class DashboardHttpTests(unittest.TestCase):
     def setUp(self):
         class FixtureHandler(dashboard.Handler):
@@ -127,7 +176,9 @@ class DashboardHttpTests(unittest.TestCase):
             self.get("/analytics.json")
         with error.exception as response:
             self.assertEqual(response.code, 503)
-            self.assertFalse(json.load(response)["window_controls"])
+            payload = json.load(response)
+            self.assertFalse(payload["window_controls"])
+            self.assertEqual(payload["collector"], {"state": "invalid"})
         with self.get("/data.json") as response:
             payload = json.load(response)
         self.assertEqual(payload["quotas"][0]["details"][0]["used"], 60)
@@ -143,6 +194,25 @@ class DashboardHttpTests(unittest.TestCase):
             payload = json.load(response)
         self.assertEqual(len(payload["days"]), 30)
         self.assertFalse(payload["window_controls"])
+        self.assertEqual(payload["collector"]["state"], "undated")
+        self.assertEqual(payload["codex_check"]["reason"], "disabled")
+
+    def test_no_private_history_errors_or_offsets_in_responses(self):
+        self.server.history = {"_error": "private-path", "days": {}}
+        with self.assertRaises(HTTPError) as caught:
+            self.get("/analytics.json")
+        with caught.exception as response:
+            payload = json.load(response)
+            self.assertNotIn("private-path", str(payload))
+            self.assertEqual(payload["collector"]["state"], "invalid")
+        self.server.codex_config = "incomplete"
+        self.server.history = {"days": {}, "fileOffsets": {"codex": {"private-path": 55}}}
+        with self.get("/analytics.json") as response:
+            payload = json.load(response)
+            self.assertNotIn("private-path", str(payload))
+            self.assertEqual(payload["codex_check"]["reason"], "incomplete")
+        with self.get("/analytics.json?start=2024-02-01&end=2024-02-29") as response:
+            self.assertNotIn("collector", json.load(response))
 
     def test_analytics_serves_codex_checker_results(self):
         now = datetime(2026, 12, 1, 12)

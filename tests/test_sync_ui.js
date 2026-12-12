@@ -15,6 +15,11 @@ function installFixture() {
   window.fixture = {
     now: Date.parse('2026-12-10T04:00:00Z'),
     recent: '2026-12-10T03:59:00Z', annual: '2026-11-01T01:02:00Z',
+    collector: {state:'quiet',age_seconds:480,feed:{state:'pending',pending_bytes:2048}},
+    check: {state:'lagging',delta:105,completed:{first:'2026-11-11',last:'2026-12-09',recorded:5,matched:2,
+      differences:[{date:'2026-12-08',history_tokens:200,report_tokens:300},
+        {date:'2026-12-07',history_tokens:0,report_tokens:null},
+        {date:'2026-12-06',history_tokens:10,report_tokens:10}]}},
     status: {configured:true, signedIn:false, enabled:false, phase:'idle', devices:[], token:'fixture'},
     posts: [], devicesRead: [],
   };
@@ -58,6 +63,10 @@ function installFixture() {
       }
       data = {today, days, window_controls:false, history_start:'2025-01-01',
         history_updated_at:start ? f.annual : f.recent};
+      if (pathname === '/analytics.json' && !start) {
+        if (f.broken) return Response.json({collector:{state:'missing'}},{status:503});
+        Object.assign(data,{collector:f.collector,codex_check:f.check});
+      }
     } else if (pathname === '/data.json') data = {quotas:[]};
     else if (pathname !== '/updates/status') throw Error(pathname);
     return Response.json(data);
@@ -79,11 +88,28 @@ async function exercisePanel() {
     await settle();
   };
   await settle();
+  await click('collector-toggle');
+  const diag = id=>el('collector-'+id).textContent;
+  check(diag('history').includes('8 分钟') && diag('feed').includes('2,048 字节'), 'collector timestamps or bytes');
+  check(diag('today').includes('105 Token') && diag('range').includes('2/5'), 'today vs closed dates');
+  check(diag('rows').includes('+100') && diag('rows').includes('0—缺记录') && diag('rows').includes('模型不同'),
+    'invalid discrepancy summaries');
+  f.broken = true;
+  await refreshUsage();
+  check(diag('history').includes('未找到') && !diag('rows') && !el('codex-check').textContent,
+    'history error retained old diagnostics');
+  f.broken = false;
+  f.check = {state:'unavailable',reason:'disabled'};
+  f.collector = {state:'recent',age_seconds:12,feed:{state:'consumed'}};
+  await refreshUsage();
+  check(diag('today').includes('未启用') && diag('feed').includes('文件末尾') && el('status-usage').hidden,
+    'unconfigured offline comparison or recovery');
   await click('sync-entry');
   await click('sync-login');
   check(!el('sync-preview').hidden && el('sync-dates').textContent.includes('2026-12-10'), 'missing preview');
   await click('sync-enable');
   await select('sync-device','device-b');
+  check(el('collector-panel').hidden && el('collector-toggle').hidden && !diag('feed'), 'local info in cloud view');
   check(f.devicesRead.includes('device-b'), 'missing device request');
   el('sync-dialog').close();
   f.pendingCalendar = true;

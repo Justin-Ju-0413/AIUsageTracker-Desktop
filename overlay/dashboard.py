@@ -84,10 +84,15 @@ def canon_model(name):
 
 def read_history():
     try:
-        with open(HISTORY, encoding="utf-8") as f:
+        with open(HISTORY, encoding="utf-8-sig") as f:
             return json.load(f)
-    except Exception as exc:  # noqa: BLE001
-        return {"_error": str(exc), "days": {}, "quota": {}}
+    except FileNotFoundError:
+        reason = "missing"
+    except OSError:
+        reason = "unreadable"
+    except (ValueError, RecursionError):
+        reason = "invalid"
+    return {"_error": reason, "days": {}, "quota": {}}
 
 
 def usage_number(value):
@@ -153,6 +158,46 @@ def history_timestamp(history):
         return datetime.fromtimestamp(timestamp / 1000, timezone.utc).isoformat(timespec="seconds")
     except (OSError, OverflowError, ValueError):
         return None
+
+
+def feed_status(history, history_path):
+    """Stat only the known bridge beside the configured history, never a path supplied by JSON."""
+    offsets = history.get("fileOffsets")
+    codex = offsets.get("codex") if isinstance(offsets, dict) else None
+    if not isinstance(codex, dict):
+        return {"state": "unknown"}
+    feed = Path(history_path).absolute().parent / "codex-sync" / "feed" / "rollout-ccusage.jsonl"
+    expected = os.path.normcase(os.path.normpath(feed))
+    offset = next((value for name, value in codex.items()
+                   if isinstance(name, str) and os.path.normcase(os.path.normpath(name)) == expected), None)
+    if type(offset) is not int or offset < 0:
+        return {"state": "unknown"}
+    try:
+        info = feed.stat()
+        modified = datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(timespec="seconds")
+    except FileNotFoundError:
+        return {"state": "missing"}
+    except (OSError, OverflowError, ValueError):
+        return {"state": "unreadable"}
+    remaining = info.st_size - offset
+    if remaining < 0:
+        return {"state": "rebuilding", "updated_at": modified}
+    return {"state": "pending" if remaining else "consumed", "pending_bytes": remaining, "updated_at": modified}
+
+
+def collector_status(history, now):
+    stamp = history_timestamp(history)
+    age = int(now.timestamp() - history["lastUpdated"] / 1000) if stamp else None
+    if age is None:
+        state = "undated"
+    elif age < -60:
+        state = "clock"
+    elif age >= 300:
+        state = "quiet"
+    else:
+        state = "recent"
+    return {"state": state, "age_seconds": max(0, age) if age is not None else None,
+            "feed": feed_status(history, HISTORY)}
 
 
 def read_codex_usage():
@@ -573,7 +618,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def get_codex_snapshot(self, today):
         checker = getattr(self.server, "codex_checker", None)
-        return checker.snapshot(today) if checker is not None else None
+        if checker is not None:
+            return checker.snapshot(today)
+        return {"state": "unavailable", "checked_at": None, "delta": None,
+                "reason": getattr(self.server, "codex_config", "disabled")}, {}
 
     def log_message(self, *args):  # silence access log
         pass
@@ -755,17 +803,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({
                     "error": "统计日期范围无效", "window_controls": self.window_controls,
                 }, status=400)
+            history = None
             try:
+                history = self.load_history()
                 payload = build_analytics_payload(
-                    self.load_history(), now=now,
+                    history, now=now,
                     codex_snapshot=self.get_codex_snapshot(now.date().isoformat()),
                     window_controls=self.window_controls,
                     date_range=date_range,
                 )
-            except (AttributeError, TypeError, ValueError, OverflowError):
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError):
+                reason = history.get("_error") if isinstance(history, dict) else None
                 return self._json({
                     "error": "用量记录暂时无法读取", "window_controls": self.window_controls,
+                    "collector": {"state": reason if reason in ("missing", "unreadable") else "invalid"},
                 }, status=503)
+            if not query:
+                payload["collector"] = collector_status(history, now)
             return self._json(payload)
 
         if self.window_controls and path != "/data.json":
@@ -904,6 +958,7 @@ def main(updates=None):
         checker = None
         executable = os.environ.get("AI_USAGE_TRACKER_CCUSAGE")
         timezone_name = os.environ.get("AI_USAGE_TRACKER_CODEX_TIMEZONE")
+        server.codex_config = "incomplete" if executable or timezone_name else "disabled"
         if executable and timezone_name:
             from codex_check import CodexChecker
 
