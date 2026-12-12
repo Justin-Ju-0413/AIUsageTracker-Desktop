@@ -59,6 +59,16 @@ begin
         if total is distinct from 300 or jsonb_array_length(result_page->'devices') <> 2 then
             raise exception 'Expected two devices and 300 Tokens after retries';
         end if;
+        perform public.sync_register_v1(device_a, 'Office PC');
+        perform public.sync_register_v1(device_a, 'Office PC');
+        result_page := public.sync_pull_v1(usage_day, usage_day, null, null);
+        if jsonb_array_length(result_page->'devices') <> 2
+           or not (result_page->'devices' @> jsonb_build_array(jsonb_build_object(
+               'device_id', device_a, 'label', 'Office PC')))
+           or not exists (select 1 from sync_private.days where device_id = device_a
+                           and day = usage_day and revision = 1 and rows = day_a->'rows') then
+            raise exception 'Renaming a device changed its identity or daily snapshot';
+        end if;
 
         receipt := public.sync_push_v1(device_a, jsonb_build_array(corrected_a));
         if receipt->0->>'revision' <> '2' or receipt->0->>'accepted' <> 'true' then

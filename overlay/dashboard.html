@@ -141,6 +141,11 @@ button.pie-key:hover {background:var(--wash)}
 .sync-scope select {min-width:0;max-width:66%}
 .sync-label {display:grid;gap:4px;font-size:12px;margin-top:8px}
 .sync-label input {width:100%;font:inherit}
+#sync-name-form {margin-top:10px;font-size:12px}
+#sync-name-form .line {gap:6px;margin-top:4px}
+#sync-name {flex:1;min-width:0;font:inherit}
+#sync-name:focus-visible {outline:2px solid var(--clay);outline-offset:1px}
+#sync-name-pending {color:var(--amber);margin-left:6px;font-size:11px}
 .sync-devices {padding-left:18px;margin:8px 0 0;font-size:12px;overflow-wrap:anywhere}
 #sync-entry.has-issues::after {content:"";display:inline-block;margin-left:4px;width:6px;height:6px;border-radius:50%;background:var(--clay);vertical-align:middle}
 .sync-issues {border-block:1px solid var(--rule);margin-top:10px;padding-block:8px;font-size:12px}
@@ -294,6 +299,14 @@ button.pie-key:hover {background:var(--wash)}
     <p class="minor">上传设备、日期、来源、模型和 Token 汇总。每台设备请使用独立采集的历史。</p>
     <label class="sync-label">设备名称<input id="sync-label" class="control" maxlength="64" autocomplete="off"></label>
   </div>
+  <form id="sync-name-form" hidden>
+    <label for="sync-name">本机名称</label><span id="sync-name-pending" role="status" hidden></span>
+    <div class="line">
+      <input id="sync-name" class="control" autocomplete="off" required>
+      <button class="control" id="sync-rename" type="submit" disabled>保存名称</button>
+    </div>
+    <p class="notice" id="sync-name-error" role="status" hidden></p>
+  </form>
   <ul id="sync-devices" class="sync-devices" aria-label="同步设备" hidden></ul>
   <div class="update-actions">
     <button class="control primary-action" type="button" id="sync-login" hidden>使用 GitHub 登录</button>
@@ -353,6 +366,7 @@ let usageRequest = null;
 let usageScope = 'local';
 let syncStatus = null;
 let syncAction = false;
+let nameSession = null;
 let syncRequest = null;
 let syncTimer = 0;
 const amount = rows => rows.reduce((sum, row) => sum + row.tokens, 0);
@@ -907,6 +921,26 @@ function chooseDevice(scope) {
   refreshUsage();
 }
 
+function checkDeviceName() {
+  const name = byId('sync-name').value;
+  byId('sync-name').disabled = syncAction;
+  const valid = name.trim() && [...name].length <= 64 && !/[\x00-\x1f\x7f-\x9f]/.test(name);
+  byId('sync-rename').disabled = syncAction || !syncStatus?.enabled || !valid || name.trim() === syncStatus.label;
+  status('sync-name-error',syncStatus?.enabled && !valid ? '请填写 1 至 64 个字符的名称，不能含控制字符。' : '');
+}
+
+function renderName(snapshot) {
+  const field = byId('sync-name');
+  byId('sync-name-form').hidden = !snapshot?.enabled;
+  if (!snapshot?.enabled || nameSession !== snapshot.token || field.value === field.defaultValue) {
+    field.value = snapshot?.enabled ? snapshot.label : '';
+  }
+  field.defaultValue = snapshot?.enabled ? snapshot.label : '';
+  nameSession = snapshot?.enabled ? snapshot.token : null;
+  status('sync-name-pending',snapshot?.enabled && snapshot.renamePending ? '待同步 · 联网后自动提交' : '');
+  checkDeviceName();
+}
+
 const issueReasons = {
   conflict:'修订冲突', pending:'等待上传', invalid:'本机记录异常', missing:'本机记录缺失',
   invalidDate:'日期格式异常', unreadable:'历史文件无法读取', oversize:'单日记录超限'
@@ -954,6 +988,7 @@ byId('sync-show-all').addEventListener('click',event=>{
 
 function renderSync() {
   const snapshot = syncStatus;
+  renderName(snapshot);
   renderIssues(snapshot);
   byId('sync-entry').hidden = !snapshot?.configured;
   if (!snapshot?.configured) {
@@ -962,6 +997,10 @@ function renderSync() {
     return;
   }
   byId('sync-preview').hidden = !snapshot.signedIn || snapshot.enabled;
+  if (!snapshot.signedIn) {
+    byId('sync-label').value = '';
+    byId('sync-dates').textContent = '';
+  }
   byId('sync-login').hidden = snapshot.signedIn;
   byId('sync-enable').hidden = !snapshot.signedIn || snapshot.enabled;
   byId('sync-now').hidden = !snapshot.enabled;
@@ -993,7 +1032,7 @@ function renderSync() {
   status('sync-error',snapshot.error || '');
   const devices = Array.isArray(snapshot.devices) ? snapshot.devices : [];
   const list = byId('sync-devices');
-  list.replaceChildren(...devices.map(device => element('li','',device.label+
+  list.replaceChildren(...devices.map(device => element('li','',device.label+(device.isLocal ? '（本机）' : '')+
     (timeLabel(device.last_sync) ? ' · 上传于 '+timeLabel(device.last_sync) : ' · 尚未上传'))));
   list.hidden = !devices.length;
   const deviceSelect = byId('sync-device');
@@ -1023,9 +1062,8 @@ async function refreshSync() {
   } catch {
     if (syncRequest === request && byId('sync-dialog').open) status('sync-error','暂时无法读取同步状态。');
   } finally {
-    if (syncRequest === request) {
-      syncRequest = null;
-      if (!syncStatus?.configured) return;
+    if (syncRequest === request) syncRequest = null;
+    if (!syncRequest && syncStatus?.configured) {
       const active = byId('sync-dialog').open || usageScope !== 'local';
       const retryIn = syncStatus.retryAt * 1000 - Date.now();
       const interval = active ? 3000 : 30000;
@@ -1044,12 +1082,20 @@ async function runSyncAction(action, body = {}) {
       headers:{'Content-Type':'application/json','X-Sync-Token':syncStatus.token},body:JSON.stringify(body),
     });
     if (!response.ok) throw Error('sync action rejected');
-    if (action === 'logout') byId('sync-label').value='';
+    if (action === 'logout') {
+      syncStatus = {configured:true, signedIn:false, enabled:false};
+      renderSync();
+    }
+    if (action === 'rename') {
+      byId('sync-name').value = body.label;
+      byId('sync-name').defaultValue = body.label;
+    }
     await refreshSync();
   } catch {
     status('sync-error','同步操作暂时失败，请稍后重试。');
   } finally {
     syncAction = false;
+    checkDeviceName();
     for (const id of ['login','enable','now','logout']) {
       byId('sync-'+id).disabled = id === 'now' && (syncStatus.phase === 'syncing' || syncStatus.retryAt * 1000 > Date.now());
     }
@@ -1064,6 +1110,11 @@ byId('sync-entry').addEventListener('click',()=>{
 byId('sync-dialog').addEventListener('close',()=>byId('sync-entry').setAttribute('aria-expanded','false'));
 byId('sync-login').addEventListener('click',()=>runSyncAction('login'));
 byId('sync-enable').addEventListener('click',()=>runSyncAction('enable',{label:byId('sync-label').value}));
+byId('sync-name').addEventListener('input',checkDeviceName);
+byId('sync-name-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  if (!byId('sync-rename').disabled) runSyncAction('rename',{label:byId('sync-name').value.trim()});
+});
 byId('sync-now').addEventListener('click',()=>runSyncAction('now'));
 byId('sync-logout').addEventListener('click',()=>runSyncAction('logout'));
 byId('sync-device').addEventListener('change',event=>chooseDevice(event.target.value));

@@ -685,6 +685,8 @@ class Handler(BaseHTTPRequestHandler):
                 accepted = sync.login()
             elif path == "/sync/enable" and payload.keys() == {"label"}:
                 accepted = sync.enable(payload["label"])
+            elif path == "/sync/rename" and payload.keys() == {"label"}:
+                accepted = sync.rename(payload["label"])
             elif path == "/sync/now" and not payload:
                 accepted = sync.request_sync()
             elif path == "/sync/logout" and not payload:
@@ -1342,6 +1344,12 @@ def sync_text(value, limit):
             and not re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", value))
 
 
+def sync_label(value):
+    if not sync_text(value, 64) or not value.strip():
+        raise ValueError("Invalid device label")
+    return value.strip()
+
+
 def sync_measurement(row):
     return (sync_count(row["tokens"]) is not None
             and all(row.get(field) is None or sync_count(row[field]) is not None
@@ -1539,24 +1547,45 @@ class SyncStore:
         saved = json.loads(self.protect(base64.b64decode(encoded, validate=True), False))
         return saved["session"], saved["enabled"] is True
 
-    def save_session(self, session, enabled):
+    def save_session(self, session, enabled, label=None):
         payload = sync_json({"session": session, "enabled": enabled}).encode("utf-8")
         encoded = base64.b64encode(self.protect(payload, True)).decode("ascii")
         with self.connect() as db:
             self.write(db, "session", encoded)
+            if label is not None:
+                self.write(db, "label:" + session["owner"], label)
+                db.execute("DELETE FROM settings WHERE key = 'label'")
 
-    def identity(self):
+    def identity(self, owner=None):
         with self.connect() as db:
             device = sync_id(self.read(db, "device"))
-            return device, self.read(db, "label") or f"Windows {device[:4]}"
+            label = self.read(db, f"label:{owner}") if owner else None
+            return device, label or f"Windows {device[:4]}"
 
-    def set_label(self, label):
+    def migrate_label(self, owner):
+        # Pre-release v1 stored a global label. Only its existing, enabled session may inherit it.
         with self.connect() as db:
-            self.write(db, "label", label)
+            db.execute("INSERT OR IGNORE INTO settings SELECT ?, value FROM settings WHERE key='label'",
+                       (f"label:{owner}",))
+            db.execute("DELETE FROM settings WHERE key='label'")
+
+    def queue_label(self, owner, label):
+        with self.connect() as db:
+            self.write(db, f"label:{owner}", label)
+            self.write(db, f"rename:{owner}", label)
+
+    def label_pending(self, owner):
+        with self.connect() as db:
+            return self.read(db, f"rename:{owner}") is not None
+
+    def confirm_label(self, owner, label):
+        with self.connect() as db:
+            db.execute("DELETE FROM settings WHERE key=? AND value=?", (f"rename:{owner}", label))
 
     def clear_session(self, owner):
         with self.connect() as db:
-            db.execute("DELETE FROM settings WHERE key IN ('session', ?)", (f"catalog:{owner}",))
+            db.execute("DELETE FROM settings WHERE key IN ('session','label',?,?,?)",
+                       (f"catalog:{owner}", f"label:{owner}", f"rename:{owner}"))
             db.execute("DELETE FROM cloud_days WHERE owner = ?", (owner,))
             db.execute("DELETE FROM coverage WHERE owner = ?", (owner,))
 
@@ -1727,6 +1756,7 @@ class SyncController:
             self.session, self.enabled = None, False
             self.error = "本机登录状态无法读取，请重新登录。"
         if self.enabled:
+            self.store.migrate_label(self.session["owner"])
             self.issues = SyncChanges(self.load_history(), self.store.uploads(self.session["owner"])).issues()
 
     @classmethod
@@ -1772,14 +1802,18 @@ class SyncController:
             phase = self.phase
             error = self.error
             retry_at = self.retry_at
-            device, label = self.store.identity()
+            device, label = self.store.identity(owner)
+            rename_pending = enabled and self.store.label_pending(owner)
             devices, received = self.store.catalog(owner) if enabled else ([], None)
+            for item in devices:
+                if item["device_id"] == device:
+                    item.update(label=label, isLocal=True)
             count = len(self.issues) if enabled else 0
             details = self.store.issue_details(owner, device, self.issues) if preview and count else []
         status = {
             "configured": True, "token": self.token, "signedIn": connected, "enabled": enabled,
             "label": label, "devices": devices, "phase": phase, "error": error,
-            "issueCount": count,
+            "issueCount": count, "renamePending": rename_pending,
             "retryAt": retry_at if retry_at > time.time() else 0, "receivedAt": received,
         }
         if preview and enabled:
@@ -1869,17 +1903,26 @@ class SyncController:
             return False
 
     def enable(self, label):
-        if (not isinstance(label, str) or not 1 <= len(label.strip()) <= 64
-                or any(ord(char) < 32 for char in label)):
-            return False
+        label = sync_label(label)
         with self.lock:
             if not self.session or self.enabled:
                 return False
-            self.store.set_label(label.strip())
-            self.store.save_session(self.session, True)
+            self.store.save_session(self.session, True, label)
             self.enabled, self.error = True, ""
             self.registered = None
             self.wake.set()
+            return True
+
+    def rename(self, label):
+        label = sync_label(label)
+        with self.lock:
+            if not self.session or not self.enabled:
+                return False
+            owner = self.session["owner"]
+            if self.store.identity(owner)[1] != label:
+                self.store.queue_label(owner, label)
+                self.registered = None
+                self.wake.set()
             return True
 
     def logout(self):
@@ -1891,6 +1934,7 @@ class SyncController:
             old = self.session
             self.store.clear_session(old["owner"])
             self.session_key = object()
+            self.token = secrets.token_hex(32)
             self.issues = []
             self.session, self.enabled, self.pending = None, False, None
             self.registered, self.range = None, None
@@ -2081,13 +2125,14 @@ class SyncController:
             self.phase, self.error = "syncing", ""
         changes = None
         try:
-            device, label = self.store.identity()
+            device, label = self.store.identity(owner)
             changes = SyncChanges(self.load_history(), self.store.uploads(owner))
-            if self.registered != owner:
+            if self.registered != (owner, label):
                 self._rpc(key, "sync_register_v1", {"device": device, "label": label})
                 with self.lock:
                     self._active(key)
-                    self.registered = owner
+                    self.store.confirm_label(owner, label)
+                    self.registered = (owner, label)
             self._push(key, device, changes)
             downloads = [self._pull(key, span) for span in self._spans(requested, changes.problems)]
             reconciled = changes.reconcile(downloads, device)

@@ -326,6 +326,73 @@ class SyncTests(unittest.TestCase):
         client.synchronize()
         self.assertEqual([i["reason"] for i in client.status(True)["issues"]], ["invalid"])
 
+    def test_rename_queues_latest_label_across_restart_without_reuploading(self):
+        a, b = self.controller(source(100)), self.controller(source(200))
+        self.sign_in(a, "A")
+        self.sign_in(b, "B")
+        a.synchronize()
+        b.synchronize()
+        before = dict(self.cloud.days)
+        device = a.store.identity()[0]
+        self.cloud.offline = True
+        for name in ("First", "  书房电脑  "):
+            self.assertTrue(a.rename(name))
+            self.assertEqual(a.status()["label"], name.strip())
+            self.assertTrue(a.status()["renamePending"])
+        a.synchronize()
+        self.assertEqual(self.cloud.devices[device], "A")
+        self.assertEqual(a.status()["devices"][0]["label"], "书房电脑")
+        a.stop()
+        a = self.controller(source(100), db_path=a.store.path)
+        self.assertTrue(a.status()["renamePending"])
+        self.assertEqual(a.status()["label"], "书房电脑")
+        self.cloud.offline = False
+        a.synchronize()
+        self.assertFalse(a.status()["renamePending"])
+        b.synchronize()
+        self.assertEqual({d["device_id"]: d["label"] for d in b.status()["devices"]},
+                         {device: "书房电脑", b.store.identity()[0]: "B"})
+        self.assertEqual(self.tokens(b), 300)
+        self.assertEqual(self.cloud.days, before)
+        self.assertEqual(self.cloud.calls.count("sync_push_v1"), 2)
+
+    def test_rename_during_registration_is_not_cleared_by_an_older_ack(self):
+        a = self.controller(source(100))
+        self.sign_in(a, "A")
+        send = self.cloud.rpc
+
+        def edit_while_sending(name, payload, access):
+            if name == "sync_register_v1":
+                self.assertTrue(a.rename("B"))
+            return send(name, payload, access)
+
+        with patch.object(self.cloud, "rpc", side_effect=edit_while_sending):
+            a.synchronize()
+        self.assertTrue(a.status()["renamePending"])
+        self.assertEqual(a.status()["label"], "B")
+        a.synchronize()
+        self.assertFalse(a.status()["renamePending"])
+        self.assertEqual(self.cloud.devices[a.store.identity()[0]], "B")
+
+    def test_migrate_enabled_label_then_logout_drops_pending_name(self):
+        a = self.controller(source(100))
+        a.store.save_session(credentials(), True)
+        with a.store.connect() as db:
+            a.store.write(db, "label", "Original")
+        a = self.controller(source(100), db_path=a.store.path)
+        self.assertEqual(a.status()["label"], "Original")
+        self.assertTrue(a.rename("Unsaved"))
+        old_token = a.token
+        a.logout()
+        self.assertNotEqual(a.token, old_token)
+        self.assertFalse(a.store.label_pending(OWNER))
+        self.assertFalse(a.rename("After logout"))
+        self.assertTrue(a.status()["label"].startswith("Windows "))
+        a.session = dict(credentials(), owner=str(uuid4()))
+        self.assertTrue(a.status(True)["label"].startswith("Windows "))
+        self.assertFalse(a.status()["renamePending"])
+        self.assertFalse(a.rename("No consent"))
+
     def test_year_view_reads_all_pages_and_preserves_unrecorded_days(self):
         day = date(2025, 12, 20)
         span = date(2025, 1, 1), date(2025, 12, 31)
@@ -520,8 +587,19 @@ class SyncTests(unittest.TestCase):
         self.assertNotIn(b"fixture-refresh", body)
         self.assertFalse(controller.enabled)
         self.assertEqual(self.cloud.calls, [])
+        self.assertEqual(request("/sync/rename", {"label": "New"}, **headers)[0], 409)
         self.assertEqual(request("/sync/enable", {"label": "Pilot PC"}, **headers)[0], 202)
         self.assertTrue(controller.enabled)
+        for override in ({"X-Sync-Token": "bad"}, {"Origin": "https://wrong.example"}, {"Host": "other"}):
+            self.assertEqual(request("/sync/rename", {"label": "Denied"}, **{**headers, **override})[0], 403)
+        for label in ("", "  ", "A\n", "B\x7f", "x" * 65, 42, None):
+            self.assertEqual(request("/sync/rename", {"label": label}, **headers)[0], 400)
+        self.assertEqual(request("/sync/rename", {"label": "New", "device": "other"}, **headers)[0], 400)
+        self.assertEqual(request("/sync/rename", {"label": "笔记本"}, **headers)[0], 202)
+        result = json.loads(request("/sync/status")[2])
+        self.assertEqual(result["label"], "笔记本")
+        self.assertTrue(result["renamePending"])
+        self.assertEqual(self.cloud.calls, [])
 
     @unittest.skipUnless(os.name == "nt", "Windows DPAPI")
     def test_profile_protection_is_reversible_without_plaintext_storage(self):

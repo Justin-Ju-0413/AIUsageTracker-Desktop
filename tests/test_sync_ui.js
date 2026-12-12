@@ -28,13 +28,20 @@ function installFixture() {
         Object.assign(s,{signedIn:true, label:'Pilot', preview:{days:1, first:'2026-12-10', last:'2026-12-10'}});
       } else if (pathname === '/sync/enable') {
         const {label} = JSON.parse(options.body);
-        Object.assign(s,{enabled:true, devices:[{device_id:'device-b', label}], receivedAt:f.recent});
+        Object.assign(s,{enabled:true, preview:null, devices:[{device_id:'device-b', label, isLocal:true}], receivedAt:f.recent});
+      } else if (pathname === '/sync/rename') {
+        if (options.headers['X-Sync-Token'] !== 'fixture') throw Error('invalid local header');
+        s.label = s.devices[0].label = JSON.parse(options.body).label;
+        s.renamePending = true;
       } else if (pathname === '/sync/now') {
-        Object.assign(s,{phase:'idle', retryAt:0, receivedAt:new Date(f.now).toISOString()});
+        Object.assign(s,{phase:'idle', retryAt:0,renamePending:false,receivedAt:new Date(f.now).toISOString()});
       } else if (pathname === '/sync/logout') {
         Object.assign(s,{enabled:false,signedIn:false,preview:null,devices:[],receivedAt:null});
       } else throw Error(pathname);
-    } else if (pathname === '/sync/status') data = s;
+    } else if (pathname === '/sync/status') {
+      data = {...s};
+      if (!searchParams.has('preview')) delete data.issues;
+    }
     else if (pathname === '/analytics.json' || pathname === '/sync/analytics') {
       const today = '2026-12-10', start = searchParams.get('start'), days = [];
       const end = searchParams.get('end') || today;
@@ -98,6 +105,21 @@ async function exercisePanel() {
   check(cells(issues.children[2]) === '—/0/—', 'missing and zero totals');
   await click('sync-show-all');
   check(issues.children.length === 4 && issues.lastChild.textContent.includes('尚无该日缓存'), 'missing older issue');
+  const name = el('sync-name');
+  const edit = value => {name.value=value; name.dispatchEvent(new Event('input'));};
+  check(!el('sync-name-form').hidden && name.value === 'Pilot', 'wrong device name');
+  edit('   ');
+  check(el('sync-rename').disabled && !el('sync-name-error').hidden, 'blank name accepted');
+  edit('长'.repeat(65));
+  check(el('sync-rename').disabled, 'long name accepted');
+  edit('  书房 <b>PC</b> ');
+  await refreshSync();
+  check(name.value === '  书房 <b>PC</b> ', 'background refresh lost the edit');
+  await click('sync-rename');
+  check(!el('sync-name-pending').hidden && el('sync-rename').disabled && name.value === '书房 <b>PC</b>', 'pending name');
+  check(el('sync-device').value === 'device-b' && el('sync-device').selectedOptions[0].text === name.value,
+    'renaming changed selection');
+  check(!el('sync-devices').querySelector('b'), 'rendered device label as markup');
   check(el('sync-now').disabled && el('sync-retry').textContent.includes(
     new Date(f.now + 2000).toLocaleString('zh-CN',{hour12:false})), 'wrong retry deadline');
   f.now += 2000;
@@ -105,10 +127,12 @@ async function exercisePanel() {
   check(el('sync-retry').hidden, 'expired retry deadline still shown');
   await click('sync-now');
   check(el('sync-state').textContent.includes('已开启'), 'missing recovery');
+  check(el('sync-name-pending').hidden && name.value === '书房 <b>PC</b>', 'pending flag survived sync');
   await click('sync-logout');
   check(el('sync-device').value === 'local' && el('sync-scope').hidden && el('sync-received').hidden, 'stale account view');
   check(el('sync-issues').hidden && !issues.children.length, 'stale issue list');
-  check(f.posts.join(',') === '/sync/login,/sync/enable,/sync/now,/sync/logout', 'unexpected sync operations');
+  check(!name.value && !name.defaultValue && el('sync-name-form').hidden, 'stale device name');
+  check(f.posts.join(',') === '/sync/login,/sync/enable,/sync/rename,/sync/now,/sync/logout', 'unexpected sync operations');
 }
 
 test('offline sync panel, retry deadline, calendar cache and account controls', () => {
