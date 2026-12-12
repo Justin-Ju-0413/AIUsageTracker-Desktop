@@ -83,7 +83,7 @@ def compare_completed_days(usage, collected, first, today):
 
 class CodexChecker:
     def __init__(self, executable, timezone_name, read_usage, normalize_model, interval=60, *,
-                 runner=subprocess.run, clock=datetime.now, window_days=30):
+                 runner=subprocess.run, clock=datetime.now, window_days=30, cache_days=30):
         self.executable = os.fspath(executable)
         self.timezone_name = timezone_name
         self.read_usage = read_usage
@@ -92,6 +92,8 @@ class CodexChecker:
         self.runner = runner
         self.clock = clock
         self.window_days = window_days
+        self.cache_days = max(cache_days, window_days)
+        self._older_cache = {}
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._thread = None
@@ -125,10 +127,10 @@ class CodexChecker:
             self._check_once()
             self._stop.wait(max(0, self.interval - (time.monotonic() - started)))
 
-    def _read_report(self, day):
+    def _read_report(self, day, days=None):
         # ccusage's date bounds can cut through the first local calendar day.
         # Validate the whole response first, then keep only the requested local dates.
-        first = day - timedelta(days=self.window_days - 1)
+        first = day - timedelta(days=(days or self.window_days) - 1)
         since, until = first - timedelta(days=1), day + timedelta(days=1)
         result = self.runner(
             [self.executable, "codex", "daily", "--offline", "--no-cost", "--timezone", self.timezone_name,
@@ -145,17 +147,24 @@ class CodexChecker:
     def _check_once(self):
         day = self.clock().date()
         today = day.isoformat()
-        if today != self._day:
+        first_check = today != self._day
+        if first_check:
             self._day, self._previous_expected = today, None
+            self._older_cache = {}
         reason, completed = None, None
         stage = "report"
         try:
-            usage, cache = self._read_report(day)
+            # Reuse this day's first offline invocation to obtain older breakdowns.
+            # Never extend the live discrepancy window or spawn a second command.
+            usage, cache = self._read_report(day, self.cache_days if first_check else self.window_days)
+            first = (day - timedelta(days=self.window_days - 1)).isoformat()
+            if first_check:
+                self._older_cache = {k: v for k, v in cache.items() if k[0] < first}
+            else:
+                cache.update(self._older_cache)
             stage = "history"
             history = self.read_usage()
-            completed = compare_completed_days(
-                usage, history, (day - timedelta(days=self.window_days - 1)).isoformat(), today
-            )
+            completed = compare_completed_days(usage, history, first, today)
             expected = Counter({model: count for (date_key, model), count in usage.items() if date_key == today})
             collected = Counter({
                 model: token_count(count) for (date_key, model), count in history.items()

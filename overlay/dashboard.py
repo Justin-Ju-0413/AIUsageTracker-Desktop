@@ -963,7 +963,7 @@ def main(updates=None):
             from codex_check import CodexChecker
 
             checker = CodexChecker(executable, timezone_name, read_codex_usage, canon_model,
-                                   window_days=ANALYTICS_DAYS)
+                                   window_days=ANALYTICS_DAYS, cache_days=365)
             server.codex_checker = checker
             checker.start()
 

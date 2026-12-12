@@ -85,6 +85,33 @@ class CodexCheckerTests(unittest.TestCase):
             {"date": "2026-11-03", "report_tokens": 10, "history_tokens": None},
         ])
 
+    def test_older_breakdowns_are_loaded_once_and_never_change_recent_comparison(self):
+        self.checker.cache_days = 365
+        old = "2025-12-03"
+        self.runner.return_value = runner_result({
+            "daily":[daily_report(old)["daily"][0],daily_report()["daily"][0]],
+            "totals":{"totalTokens":20},
+        })
+        self.assertEqual(self.check("current",0)[(old,MODEL)],(10,4))
+        self.assertEqual(self.runner.call_args.args[0][-3],"2025-12-02")
+        self.assertEqual(self.checker.snapshot(TODAY)[0]["completed"]["recorded"],0)
+        self.runner.return_value = runner_result(daily_report())
+        self.assertIn((old,MODEL),self.check("current",0))
+        self.assertEqual(self.runner.call_args.args[0][-3],"2026-11-02")
+        self.assertEqual(self.runner.call_count,2)
+        self.now = datetime.fromisoformat(TOMORROW+"T00:01")
+        self.history.return_value = {(TOMORROW, MODEL):10}
+        self.runner.return_value = runner_result(daily_report(TOMORROW))
+        self.assertNotIn((old,MODEL),self.check("current",0,TOMORROW))
+        self.assertEqual(self.runner.call_args.args[0][-3],"2025-12-03")
+
+    def test_failed_long_report_returns_to_the_short_query_next_minute(self):
+        self.checker.cache_days = 365
+        self.runner.side_effect = [subprocess.TimeoutExpired("ccusage",30),runner_result(daily_report())]
+        self.assertEqual(self.check("unavailable",None),{})
+        self.check("current",0)
+        self.assertEqual(self.runner.call_args.args[0][-3],"2026-11-02")
+
     def test_two_ahead_checks_then_history_catches_up(self):
         self.history.return_value = {(TODAY, MODEL): 6}
         self.check("pending", 4)
