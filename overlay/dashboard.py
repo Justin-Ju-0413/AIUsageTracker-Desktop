@@ -17,6 +17,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import statistics
 import subprocess
@@ -26,7 +27,8 @@ import threading
 import time
 import urllib.request
 import webbrowser
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
+from functools import cached_property
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import CookieError, SimpleCookie
@@ -35,9 +37,8 @@ from urllib.parse import parse_qs, urlencode
 from uuid import UUID, uuid4
 
 ROAMING_DATA = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
-HISTORY = os.environ.get("AI_USAGE_TRACKER_HISTORY") or os.path.join(
-    ROAMING_DATA, "token-usage-widget", "history.json"
-)
+DEFAULT_HISTORY = os.path.join(ROAMING_DATA, "token-usage-widget", "history.json")
+HISTORY = os.environ.get("AI_USAGE_TRACKER_HISTORY") or DEFAULT_HISTORY
 API_URL = "http://localhost:5000/api/usage/grouped"
 HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.html")
 LOGO_PATH = os.path.join(os.path.dirname(HTML_PATH), "logo.png")
@@ -85,9 +86,9 @@ def canon_model(name):
     return MODEL_ALIASES.get(key, raw)
 
 
-def read_history():
+def read_history(path=None):
     try:
-        with open(HISTORY, encoding="utf-8-sig") as f:
+        with open(path or HISTORY, encoding="utf-8-sig") as f:
             return json.load(f)
     except FileNotFoundError:
         reason = "missing"
@@ -188,7 +189,7 @@ def feed_status(history, history_path):
     return {"state": "pending" if remaining else "consumed", "pending_bytes": remaining, "updated_at": modified}
 
 
-def collector_status(history, now):
+def collector_status(history, now, history_path=None):
     stamp = history_timestamp(history)
     age = int(now.timestamp() - history["lastUpdated"] / 1000) if stamp else None
     if age is None:
@@ -200,11 +201,11 @@ def collector_status(history, now):
     else:
         state = "recent"
     return {"state": state, "age_seconds": max(0, age) if age is not None else None,
-            "feed": feed_status(history, HISTORY)}
+            "feed": feed_status(history, history_path or HISTORY)}
 
 
-def read_codex_usage():
-    days = history_days(read_history())
+def read_codex_usage(path=None):
+    days = history_days(read_history(path) if path else read_history())
     today = datetime.now().date()
     totals = {}
     for offset in range(ANALYTICS_DAYS):
@@ -1175,24 +1176,304 @@ class HistoryLibrary:
                     self.report_problem = "自动报告暂不可用，请检查本机数据目录。"
                 if self.stop_event.wait(3600):
                     break
-        threading.Thread(target=worker, name="usage-backup", daemon=True).start()
+        self.worker = threading.Thread(target=worker, name="usage-backup", daemon=True)
+        self.worker.start()
+
+
+def choose_local_file(field):
+    """Only the native file picker can supply a custom path. Never accept it from a web request."""
+    import ctypes
+    from ctypes import wintypes as w
+
+    class FileDialog(ctypes.Structure):
+        _fields_ = [
+            ("lStructSize", w.DWORD), ("hwndOwner", w.HWND), ("hInstance", w.HINSTANCE),
+            ("lpstrFilter", w.LPCWSTR), ("lpstrCustomFilter", w.LPWSTR), ("nMaxCustFilter", w.DWORD),
+            ("nFilterIndex", w.DWORD), ("lpstrFile", w.LPWSTR), ("nMaxFile", w.DWORD),
+            ("lpstrFileTitle", w.LPWSTR), ("nMaxFileTitle", w.DWORD), ("lpstrInitialDir", w.LPCWSTR),
+            ("lpstrTitle", w.LPCWSTR), ("Flags", w.DWORD), ("nFileOffset", w.WORD), ("nFileExtension", w.WORD),
+            ("lpstrDefExt", w.LPCWSTR), ("lCustData", w.LPARAM), ("lpfnHook", w.LPVOID),
+            ("lpTemplateName", w.LPCWSTR), ("pvReserved", w.LPVOID), ("dwReserved", w.DWORD), ("FlagsEx", w.DWORD),
+        ]
+
+    library = ctypes.WinDLL("comdlg32")
+    library.GetOpenFileNameW.argtypes = [ctypes.POINTER(FileDialog)]
+    buffer = ctypes.create_unicode_buffer(32768)
+    dialog = FileDialog()
+    dialog.lStructSize = ctypes.sizeof(dialog)
+    dialog.lpstrFile, dialog.nMaxFile = ctypes.cast(buffer, w.LPWSTR), len(buffer)
+    dialog.lpstrTitle = "选择本机用量历史" if field == "history" else "选择受信任的 ccusage.exe"
+    dialog.lpstrFilter = "用量历史 (*.json)\0*.json\0\0" if field == "history" else "ccusage.exe\0ccusage.exe\0\0"
+    dialog.nFilterIndex = 1
+    # Explorer, no chdir, existing file and directory, no recent documents.
+    dialog.Flags = 0x80000 | 0x8 | 0x1000 | 0x800 | 0x02000000
+    if library.GetOpenFileNameW(ctypes.byref(dialog)):
+        return buffer.value
+    if library.CommDlgExtendedError():
+        raise LibraryError("无法打开系统文件选择器。")
+    return None
+
+
+def find_ccusage():
+    direct = shutil.which("ccusage.exe")
+    if direct:
+        return direct
+    roots = []
+    for name in ("ccusage.cmd", "node.exe"):
+        shim = shutil.which(name)
+        if shim:
+            roots.append(Path(shim).resolve().parent)
+    # A desktop launcher may not inherit fnm's temporary shell shim.
+    fnm = os.environ.get("FNM_DIR")
+    if fnm and Path(fnm).is_absolute() and not Path(fnm).drive.startswith("\\\\"):
+        versions = [path for path in (Path(fnm) / "node-versions").glob("v*")
+                    if re.fullmatch(r"v\d+\.\d+\.\d+", path.name)]
+        versions.sort(key=lambda p: tuple(map(int,p.name[1:].split("."))), reverse=True)
+        roots.extend(path / "installation" for path in versions)
+    for root in roots:
+        binary = (root / "node_modules" / "ccusage" / "node_modules" /
+                  "@ccusage" / "ccusage-win32-x64" / "bin" / "ccusage.exe")
+        if binary.is_file():
+            return str(binary)
+    raise LibraryError("未在当前环境中找到 ccusage.exe，请手动选择已安装的程序。")
+
+
+def local_file(value, field, *, required=True):
+    if not isinstance(value, str) or not value or "\0" in value:
+        raise ValueError
+    path = Path(value)
+    valid_name = path.suffix.lower() == ".json" if field == "history" else path.name.lower() == "ccusage.exe"
+    if not valid_name or not path.is_absolute() or path.drive.startswith("\\\\"):
+        raise LibraryError("请选择本机的 JSON 历史文件或 ccusage.exe。")
+    if required and not path.is_file():
+        raise LibraryError("所选文件不存在或无法读取。")
+    return str(path)
+
+
+# Windows installations do not necessarily include Python's optional IANA timezone data.
+COMMON_ZONES = ("Asia/Shanghai", "Asia/Hong_Kong", "Asia/Taipei", "Asia/Singapore", "Asia/Tokyo",
+                "Asia/Seoul", "Asia/Kolkata", "Europe/London", "Europe/Paris", "Europe/Berlin",
+                "America/Los_Angeles", "America/New_York", "America/Chicago", "America/Denver",
+                "Australia/Sydney", "UTC")
+
+
+class DataProfile:
+    """All local readers, caches and writers use the same immutable source path."""
+
+    def __init__(self, directory, origin, config, managed, reuse_sync=None):
+        self.history_path = config["history"]
+        self.codex_checker = None
+        self.codex_config = "disabled"
+        if config["enabled"]:
+            if config["tool"] and config["timezone"]:
+                from codex_check import CodexChecker
+                self.codex_checker = CodexChecker(
+                    config["tool"], config["timezone"], lambda: read_codex_usage(self.history_path), canon_model,
+                    window_days=ANALYTICS_DAYS, cache_days=365)
+            else:
+                self.codex_config = "incomplete"
+        self.library, self.library_error = None, False
+        if directory is not None:
+            try:
+                self.library = HistoryLibrary(directory, self.history_path, origin,
+                    load=lambda: read_history(self.history_path),
+                    cache=lambda: self.codex_checker.snapshot(date.today().isoformat())[1] if self.codex_checker else {})
+            except (OSError, ValueError, sqlite3.Error):
+                self.library_error = True
+                log("本机用量备份目录无法初始化")
+        self.sync = reuse_sync
+        if managed and self.sync is None:
+            self.sync = SyncController.configured(origin, self.history_path)
+
+    def start(self, start_sync=True):
+        if self.codex_checker:
+            self.codex_checker.start()
+        if self.library:
+            self.library.start(self.codex_checker.first_result if self.codex_checker else None)
+        if self.sync and start_sync:
+            self.sync.start()
+
+    def close(self, stop_sync=True):
+        if self.library:
+            self.library.stop_event.set()
+        if stop_sync and self.sync:
+            self.sync.stop()
+        if self.codex_checker:
+            self.codex_checker.stop()
+        if self.library and hasattr(self.library, "worker"):
+            self.library.worker.join(timeout=2)
+
+
+class DesktopSettings:
+    def __init__(self, directory, origin, managed, *, picker=choose_local_file, env=None):
+        self.directory, self.origin, self.managed = directory, origin, managed
+        self.picker = picker
+        self.lock = threading.RLock()
+        self.picking = threading.Lock()
+        self.token = secrets.token_hex(32)
+        self.choices = {}
+        env = os.environ if env is None else env
+        self.pinned = bool(env.get("AI_USAGE_TRACKER_HISTORY"))
+        history = os.path.abspath(env.get("AI_USAGE_TRACKER_HISTORY") or HISTORY)
+        tool = env.get("AI_USAGE_TRACKER_CCUSAGE") or ""
+        zone = env.get("AI_USAGE_TRACKER_CODEX_TIMEZONE") or ""
+        self.defaults = {"history": history, "tool": tool, "timezone": zone or "Asia/Shanghai",
+                         "enabled": bool(tool and zone)}
+        self.config = self.defaults.copy()
+        self.warning = ""
+        self.path = None
+        if directory is not None:
+            base = library_digest(os.path.normcase(history).encode("utf-8"))[:24]
+            self.path = directory / f"desktop-v1-{base}.json"
+            try:
+                stored = json.loads(self.path.read_text(encoding="utf-8"))
+                self.validate(stored, required=False)
+                self.config = stored
+            except FileNotFoundError:
+                if bool(tool) != bool(zone):
+                    self.warning = "环境变量中的对账配置不完整，可在此补充并开启。"
+            except (OSError, ValueError, TypeError, LibraryError):
+                self.warning = "本机设置读取失败，已使用启动配置。"
+        self.current = DataProfile(directory, origin, self.config, managed)
+
+    def validate(self, config, *, required):
+        if not isinstance(config, dict) or config.keys() != self.defaults.keys() or type(config["enabled"]) is not bool:
+            raise ValueError
+        zone = config["timezone"]
+        if not isinstance(zone, str) or not re.fullmatch(r"(?:UTC|[A-Za-z][A-Za-z0-9_+-]{0,35}(?:/[A-Za-z0-9_+-]{1,35}){1,2})", zone):
+            raise LibraryError("请填写 IANA 时区，例如 Asia/Shanghai。")
+        if zone not in COMMON_ZONES and zone != self.defaults["timezone"]:
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+            try:
+                ZoneInfo(zone)
+            except ZoneInfoNotFoundError:
+                raise LibraryError("无法验证此时区，请选择列表中的时区。") from None
+        if config["history"] != self.defaults["history"]:
+            if self.pinned:
+                raise LibraryError("历史文件由启动环境指定。")
+            local_file(config["history"], "history", required=required)
+        if not isinstance(config["tool"], str):
+            raise ValueError
+        if config["enabled"] and not config["tool"]:
+            raise LibraryError("请先选择已安装的 ccusage.exe。")
+        if config["tool"] and (config["tool"] != self.defaults["tool"] or required and config["enabled"]):
+            local_file(config["tool"], "tool", required=required and config["enabled"])
+
+    def status(self):
+        with self.lock:
+            library = self.current.library
+            return {"token": self.token, "config": self.config.copy(), "defaults": self.defaults.copy(),
+                    "zones": list(COMMON_ZONES),
+                    "pinned": self.pinned, "warning": self.warning,
+                    "automation": library.automation() if library else None}
+
+    def pick(self, field, discover=False):
+        if field not in ("history", "tool") or (discover and field != "tool"):
+            raise ValueError
+        if self.pinned and field == "history":
+            raise LibraryError("历史文件由启动环境指定。")
+        if not self.picking.acquire(blocking=False):
+            raise LibraryError("已有文件选择窗口打开。")
+        try:
+            value = find_ccusage() if discover else self.picker(field)
+            if not value:
+                return {"cancelled": True}
+            path = local_file(value, field)
+            result = {"choice": secrets.token_hex(16), "path": path}
+            if field == "history":
+                rows, damaged = library_records(read_history(path), {})
+                if damaged:
+                    raise LibraryError("历史文件格式异常，未更改数据源。")
+                result["summary"] = library_summary(rows)
+            with self.lock:
+                self.choices[field] = (result["choice"], path)
+            return result
+        finally:
+            self.picking.release()
+
+    def save(self, payload):
+        with self.lock:
+            if payload.keys() != self.defaults.keys() or self.path is None:
+                raise ValueError
+            config = payload.copy()
+            for key in ("history", "tool"):
+                choice = config[key]
+                if choice == "current":
+                    config[key] = self.config[key]
+                elif choice == "default":
+                    config[key] = self.defaults[key]
+                elif key in self.choices and choice == self.choices[key][0]:
+                    config[key] = self.choices[key][1]
+                else:
+                    raise ValueError
+            self.validate(config, required=True)
+            old = self.current
+            switching = os.path.normcase(old.history_path) != os.path.normcase(config["history"])
+            with old.sync.lock if switching and old.sync else nullcontext():
+                if switching and old.sync and (old.sync.session or old.sync.pending):
+                    raise LibraryError("请先退出同步，再切换本机历史文件。")
+                if switching and config["history"] != self.defaults["history"]:
+                    _, damaged = library_records(read_history(config["history"]), {})
+                    if damaged:
+                        raise LibraryError("选定的历史文件已变化或不可读，请重新选择。")
+                new = DataProfile(self.directory, self.origin, config, self.managed,
+                                  reuse_sync=None if switching else old.sync)
+                if new.library_error:
+                    raise LibraryError("无法打开对应的本机数据目录，已保留原设置。")
+                self.directory.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_name(f".settings-{secrets.token_hex(8)}.tmp")
+                try:
+                    with tmp.open("x", encoding="utf-8") as stream:
+                        json.dump(config, stream, ensure_ascii=False)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    os.replace(tmp, self.path)
+                finally:
+                    tmp.unlink(missing_ok=True)
+                if switching and old.sync:
+                    old.sync.stop()
+                if old.library:
+                    old.library.stop_event.set()
+                self.current, self.config = new, config
+                self.warning = ""
+                self.token = secrets.token_hex(32)
+                self.choices.clear()
+                new.start(start_sync=new.sync is not old.sync)
+            # A command in flight may take up to 30 s. It remains bound to the old profile.
+            threading.Thread(target=old.close, args=(False,), daemon=True).start()
+            return self.status()
+
+    def allowed(self, handler, write):
+        origin = handler.headers.get("Origin")
+        if handler.client_address[0] != "127.0.0.1" or handler.headers.get("Host") != self.origin.removeprefix("http://"):
+            return False
+        if not write:
+            return origin in (None, self.origin)
+        token = handler.headers.get("X-Settings-Token", "").encode("utf-8")
+        return origin == self.origin and hmac.compare_digest(token, self.token.encode("ascii"))
 
 
 class Handler(BaseHTTPRequestHandler):
     window_controls = True
 
+    @cached_property
+    def profile(self):
+        # A source change must not mix a previous reader with the new backup or sync store.
+        settings = getattr(self.server, "preferences", None)
+        return settings.current if settings is not None else self.server
+
     def load_history(self):
-        return read_history()
+        return read_history(getattr(self.profile, "history_path", None))
 
     def load_quotas(self):
         return read_quotas()
 
     def get_codex_snapshot(self, today):
-        checker = getattr(self.server, "codex_checker", None)
+        checker = getattr(self.profile, "codex_checker", None)
         if checker is not None:
             return checker.snapshot(today)
         return {"state": "unavailable", "checked_at": None, "delta": None,
-                "reason": getattr(self.server, "codex_config", "disabled")}, {}
+                "reason": getattr(self.profile, "codex_config", "disabled")}, {}
 
     def log_message(self, *args):  # silence access log
         pass
@@ -1232,9 +1513,42 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError
         return payload
 
+    def settings_request(self, path, write=False):
+        settings = getattr(self.server, "preferences", None)
+        if settings is None or settings.path is None or (not write and path != "/settings/status"):
+            return self._json({"error": "此环境没有本机设置。"}, 404)
+        if not settings.allowed(self, write):
+            return self._json({"error": "设置请求来源无效或设置已变化，请重新打开设置。"}, 403)
+        try:
+            if not write:
+                result = settings.status()
+            else:
+                payload = self.action_payload()
+                if path == "/settings/select" and payload.keys() == {"field"}:
+                    result = settings.pick(payload["field"])
+                elif path == "/settings/detect" and not payload:
+                    result = settings.pick("tool", discover=True)
+                else:
+                    with settings.lock:
+                        if not settings.allowed(self, True):
+                            raise LibraryError("设置已更新，请重新打开设置。")
+                        if path == "/settings/apply":
+                            result = settings.save(payload)
+                        elif path == "/settings/automation" and settings.current.library:
+                            result = settings.current.library.automation(payload)
+                        else:
+                            raise ValueError
+        except LibraryError as exc:
+            return self._json({"error": str(exc)}, 409)
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            return self._json({"error": "请检查设置或重新选择文件。"}, 400)
+        except (OSError, sqlite3.Error):
+            return self._json({"error": "无法访问文件或保存本机设置。"}, 503)
+        return self._json(result)
+
     def library_request(self, path, write=False):
-        library = getattr(self.server, "library", None)
-        if getattr(self.server, "library_error", False):
+        library = getattr(self.profile, "library", None)
+        if getattr(self.profile, "library_error", False):
             return self._json({"error": "无法初始化本机备份库，请检查数据目录和权限。"}, 503)
         if not library or (not write and path != "/library/status"):
             return self._json({"error": "本机数据中心不可用。"}, 404)
@@ -1252,7 +1566,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def local_view(self, snapshot):
         history = self.load_history()
-        library = getattr(self.server, "library", None)
+        library = getattr(self.profile, "library", None)
         if library:
             try:
                 return library.view(history, snapshot)
@@ -1271,7 +1585,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def sync_get(self, path, query):
-        sync = getattr(self.server, "sync", None)
+        sync = getattr(self.profile, "sync", None)
         if sync is None and path == "/sync/status":
             return self._json({"configured": False})
         if sync is None or not sync.allowed(self):
@@ -1327,7 +1641,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"error": "找不到同步接口。"}, 404)
 
     def sync_post(self, path):
-        sync = getattr(self.server, "sync", None)
+        sync = getattr(self.profile, "sync", None)
         if sync is None or not sync.allowed(self, write=True):
             return self._json({"error": "同步请求来源无效。"}, 403)
         try:
@@ -1355,6 +1669,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         updates = getattr(self.server, "updates", None)
         path = self.path
+        if path.startswith("/settings/"):
+            return self.settings_request(path, write=True)
         if path.startswith("/library/"):
             return self.library_request(path, write=True)
         if path.startswith("/sync/"):
@@ -1390,6 +1706,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         path, _, query = self.path.partition("?")
+        if path.startswith("/settings/"):
+            return self.settings_request(self.path)
         if path.startswith("/library/"):
             return self.library_request(self.path)
         if path.startswith("/updates/"):
@@ -1408,7 +1726,8 @@ class Handler(BaseHTTPRequestHandler):
                     "error": "统计日期范围无效", "window_controls": self.window_controls,
                 }, status=400)
             history = None
-            library_enabled = bool(getattr(self.server, "library", None) or getattr(self.server, "library_error", False))
+            library_enabled = bool(getattr(self.profile, "library", None) or getattr(self.profile, "library_error", False))
+            settings_enabled = getattr(getattr(self.server, "preferences", None), "path", None) is not None
             try:
                 snapshot = self.get_codex_snapshot(now.date().isoformat())
                 history, snapshot, recovered = self.local_view(snapshot)
@@ -1422,12 +1741,12 @@ class Handler(BaseHTTPRequestHandler):
                 reason = history.get("_error") if isinstance(history, dict) else None
                 return self._json({
                     "error": "用量记录暂时无法读取", "window_controls": self.window_controls,
-                    "library_enabled": library_enabled,
+                    "library_enabled": library_enabled, "settings_enabled": settings_enabled,
                     "collector": {"state": reason if reason in ("missing", "unreadable") else "invalid"},
                 }, status=503)
             if not query:
-                payload["collector"] = collector_status(history, now)
-                payload.update(library_enabled=library_enabled, recovered_rows=recovered,
+                payload["collector"] = collector_status(history, now, getattr(self.profile, "history_path", None))
+                payload.update(library_enabled=library_enabled, settings_enabled=settings_enabled, recovered_rows=recovered,
                                partial_source=history.get("_partial_source") is True)
             return self._json(payload)
 
@@ -1562,54 +1881,25 @@ def main(updates=None):
         return 1
     with server:
         server.updates = updates
-        sync = SyncController.configured(updates.origin) if updates is not None else None
-        server.sync = sync
-        checker = None
-        executable = os.environ.get("AI_USAGE_TRACKER_CCUSAGE")
-        timezone_name = os.environ.get("AI_USAGE_TRACKER_CODEX_TIMEZONE")
-        server.codex_config = "incomplete" if executable or timezone_name else "disabled"
-        if executable and timezone_name:
-            from codex_check import CodexChecker
-
-            checker = CodexChecker(executable, timezone_name, read_codex_usage, canon_model,
-                                   window_days=ANALYTICS_DAYS, cache_days=365)
-            server.codex_checker = checker
-            checker.start()
-
-        library = None
-        if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
-            try:
-                library = HistoryLibrary(
-                    Path(os.environ["LOCALAPPDATA"]) / "AIUsageTracker", HISTORY, f"http://127.0.0.1:{port}",
-                    cache=lambda: checker.snapshot(date.today().isoformat())[1] if checker else {},
-                )
-                server.library = library
-                library.start(checker.first_result if checker is not None else None)
-            except (OSError, ValueError, sqlite3.Error):
-                server.library_error = True
-                log("本机用量备份目录无法初始化")
+        local = os.environ.get("LOCALAPPDATA") if os.name == "nt" else None
+        server.preferences = DesktopSettings(Path(local) / "AIUsageTracker" if local else None,
+                                             f"http://127.0.0.1:{port}", updates is not None)
+        server.preferences.current.start()
 
         log("dashboard listening on http://127.0.0.1:%d" % port)
         if updates is None or not updates.handoff:
             threading.Thread(target=guard_collector_window, daemon=True).start()
         if updates is not None:
             updates.start()
-        if sync is not None:
-            sync.start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
             server.server_close()
-            if library is not None:
-                library.stop_event.set()
+            server.preferences.current.close()
             if updates is not None:
                 updates.stop()
-            if sync is not None:
-                sync.stop()
-            if checker is not None:
-                checker.stop()
     return 0
 
 
@@ -2547,7 +2837,7 @@ class SyncController:
             self.issues = SyncChanges(self.load_history(), self.store.uploads(self.session["owner"])).issues()
 
     @classmethod
-    def configured(cls, origin):
+    def configured(cls, origin, history_path=None):
         if os.name != "nt" or not os.environ.get("LOCALAPPDATA"):
             return None
         directory = Path(os.environ["LOCALAPPDATA"]) / "AIUsageTracker" / "sync"
@@ -2555,7 +2845,10 @@ class SyncController:
             directory.mkdir(parents=True, exist_ok=True)
             cloud = SyncCloud(SYNC_PROJECT_URL, SYNC_PUBLISHABLE_KEY)
             project = hashlib.sha256(cloud.url.encode("ascii")).hexdigest()[:16]
-            return cls(SyncStore(directory / f"sync-v1-{project}.sqlite3"), cloud, origin)
+            if history_path and os.path.normcase(os.path.abspath(history_path)) != os.path.normcase(os.path.abspath(DEFAULT_HISTORY)):
+                project += "-" + library_digest(os.path.normcase(os.path.abspath(history_path)).encode("utf-8"))[:24]
+            return cls(SyncStore(directory / f"sync-v1-{project}.sqlite3"), cloud, origin,
+                       load_history=lambda: read_history(history_path))
         except (OSError, ValueError, sqlite3.Error):
             log("同步项目配置或本机缓存无法读取")
             return None
@@ -2616,7 +2909,7 @@ class SyncController:
 
     def login(self):
         with self.lock:
-            if self.session:
+            if self.session or self.closed.is_set():
                 return False
             ticket = secrets.token_urlsafe(32)
             verifier = secrets.token_urlsafe(48)
