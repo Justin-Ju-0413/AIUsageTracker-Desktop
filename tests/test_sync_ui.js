@@ -53,7 +53,18 @@ function installFixture() {
       const today = '2026-12-10', start = searchParams.get('start'), days = [];
       const end = searchParams.get('end') || today;
       for (let t = Date.parse(start || today); t <= Date.parse(end); t += 86400000) {
-        days.push({date:new Date(t).toISOString().slice(0,10),has_records:false,rows:[]});
+        const date=new Date(t).toISOString().slice(0,10), rows=[];
+        const amount={'2026-12-10':100,'2026-12-09':200,'2026-12-08':0,'2026-12-02':50}[date];
+        if (amount !== undefined) {
+          rows.push({source_id:'codex',source_name:'Codex',model:'sample',tokens:amount,
+            input:amount*0.9,output:amount*0.1});
+          if (pathname === '/analytics.json') rows[0].cached_input=amount*0.8;
+        }
+        if (date === today) {
+          rows.push({source_id:'agent',source_name:'Agent',model:'other',tokens:60,input:40,output:20});
+          rows.push({source_id:'agent',source_name:'Agent',model:'extra',tokens:15,input:19,output:20});
+        }
+        days.push({date,has_records:!!rows.length,rows});
       }
       if (pathname === '/sync/analytics') f.devicesRead.push(searchParams.get('device'));
       if (pathname === '/sync/analytics' && start && f.pendingCalendar) {
@@ -88,6 +99,47 @@ async function exercisePanel() {
     await settle();
   };
   await settle();
+  const heat = () => el('heat-map').querySelectorAll('button');
+  const part = key => el('composition-values').querySelector('[data-part="'+key+'"]')?.children[1].textContent;
+  const chart = async name=>{
+    document.querySelector('[data-chart="'+name+'"]').click();
+    await settle();
+  };
+  await click('composition-toggle');
+  check(part('cached')==='80' && part('fresh')==='10' && part('unknownInput')==='40' &&
+    part('output')==='30' && part('unsplit')==='15', 'incorrect composition');
+  await chart('heat');
+  check(heat().length===90 && !el('heat-view').hidden && el('period-controls').hidden, '90 day activity');
+  await select('model-filter','sample');
+  check(el('heat-mean').textContent==='88' && el('heat-count').textContent.includes('4 / 90'), 'activity denominator');
+  check(el('heat-change').textContent==='+100%' && el('heat-high').textContent==='200', 'period stats');
+  check(el('detail-scope').textContent.includes('350 Token') && part('cached')==='280', 'filtered breakdown');
+  await click('heat-peak');
+  check(el('heat-day-2026-12-09').getAttribute('aria-pressed')==='true' && part('cached')==='160', 'peak detail');
+  await click('heat-day-2026-12-08');
+  check(el('detail-scope').textContent.includes('0 Token') && el('heat-day-2026-12-08').dataset.level==='0',
+    'recorded zero day');
+  await click('heat-day-2026-12-07');
+  check(el('composition').hidden && el('heat-day-2026-12-07').dataset.level==='-1', 'unknown day');
+  await click('day-back');
+  await click('heat-365');
+  check(heat().length===365 && el('heat-map').children.length===2 && el('heat-change').textContent==='—',
+    'annual band or empty comparison');
+  const last=el('heat-day-2026-12-10');
+  last.focus();
+  last.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
+  check(document.activeElement.id==='heat-day-2026-12-03', 'heatmap keyboard left');
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true}));
+  check(document.activeElement.id==='heat-day-2026-12-02', 'heatmap keyboard up');
+  await click('heat-day-2026-12-02');
+  await refreshUsage();
+  check(part('cached')==='40' && el('model-filter').value==='sample' && el('composition').open,
+    'refresh discarded selected date, model, or expansion');
+  el('details-list').querySelector('button.row').click();
+  check(el('details-list').querySelector('[data-part="cached"]')?.textContent.includes('40'), 'model detail');
+  await chart('bar');
+  check(el('heat-view').hidden && !heat().length && el('model-filter').value==='' &&
+    el('detail-scope').textContent.includes('175 Token'), 'rolling range restoration');
   await click('collector-toggle');
   const diag = id=>el('collector-'+id).textContent;
   check(diag('history').includes('8 分钟') && diag('feed').includes('2,048 字节'), 'collector timestamps or bytes');
@@ -117,6 +169,12 @@ async function exercisePanel() {
   check(el('collector-panel').hidden && el('collector-toggle').hidden && !diag('feed'), 'local info in cloud view');
   check(f.devicesRead.includes('device-b'), 'missing device request');
   el('sync-dialog').close();
+  await chart('heat');
+  check(heat().length===365 && !part('cached') && part('unknownInput')==='355', 'cloud inferred a cache split');
+  await select('source-filter','agent');
+  check(el('heat-high').textContent==='75' && part('unsplit')==='15','cloud source selection');
+  await select('source-filter','');
+  await chart('line');
   f.pendingCalendar = true;
   await select('period-mode','year');
   check(!f.pendingCalendar && el('calendar-status').textContent.includes('读取'), 'missing first download');
@@ -225,7 +283,7 @@ const browsers = process.env.CHROME_PATH ? [['Custom Chromium',process.env.CHROM
   ['Chrome',path.join(process.env.ProgramFiles || '', 'Google/Chrome/Application/chrome.exe')],
 ];
 for (const [name,browser] of browsers) {
-  test(name+' — offline sync, differences, rename, retry and logout', async () => {
+  test(name+' — heatmap, Token breakdown, offline sync, differences, rename, retry and logout', async () => {
     assert.ok(fs.existsSync(browser), 'Missing '+name+'. Set CHROME_PATH to test one browser locally.');
     await runBrowser(browser);
   });
