@@ -992,15 +992,55 @@ def main(updates=None):
 # Keep the update controller in the versioned files that older launchers install.
 CHECK_INTERVAL = 24 * 60 * 60
 CHECK_CACHE_SECONDS = 60
+CHECK_MANUAL_DELAY = 10
+CHECK_TRANSIENT_DELAYS = (15 * 60, 60 * 60)
+TRANSIENT_REASONS = {"timeout", "dns", "service", "connection"}
+NETWORK_MESSAGES = {
+    "timeout": "读取 GitHub 更新信息超时，稍后可重试。",
+    "dns": "无法解析更新服务域名，请检查网络和 DNS 设置。",
+    "service": "GitHub 更新服务暂时不可用，稍后可重试。",
+    "connection": "未能连接更新服务，请检查网络后重试。",
+    "tls": "更新服务的安全连接未通过验证，请检查系统时间和网络设置。",
+    "http": "更新请求未获接受，请稍后重试。",
+}
 RELEASE_MANIFEST_ASSET = "update-manifest.json"
 BUSY_PHASES = {"checking", "downloading", "restarting"}
 CHECK_ERRORS = {
     "rate-limited": "GitHub 暂时限制了更新检查。",
     "network-error": "上次更新检查未完成，请检查网络后重试。",
+    "invalid-manifest": "更新清单未通过校验，已停止本次更新。",
     "manual-install": "当前发布包需要手动安装。",
 }
 SUCCESSFUL_CHECKS = {"current", "available", "manual-install"}
 CHECK_OUTCOMES = SUCCESSFUL_CHECKS | CHECK_ERRORS.keys()
+
+
+def check_failure_reason(error):
+    """Classify failures from the installed bootstrap without exposing request URLs or exception text."""
+    import socket
+    import ssl
+    from http.client import HTTPException
+    from urllib.error import HTTPError, URLError
+    from ota_release import ReleaseError
+
+    if isinstance(error, ReleaseError):
+        # Older bootstraps report their total read deadline without a typed cause.
+        if str(error) == "读取更新文件超时。":
+            return "timeout"
+        error = error.__cause__ or error
+    if isinstance(error, HTTPError):
+        return "service" if 500 <= error.code < 600 else "http"
+    if isinstance(error, URLError):
+        error = error.reason if isinstance(error.reason, OSError) else error
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    if isinstance(error, socket.gaierror):
+        return "dns"
+    if isinstance(error, ssl.SSLError):
+        return "tls"
+    if isinstance(error, (OSError, HTTPException)):
+        return "connection"
+    return "manifest"
 
 
 class _ReleaseManifestRedirect(urllib.request.HTTPRedirectHandler):
@@ -1101,6 +1141,7 @@ class UpdateController:
         self.prefs = {
             "autoCheck": True, "lastChecked": None, "lastAttempt": 0,
             "retryAt": 0, "checkOutcome": None, "checkedVersion": None, "lastSuccessfulCheck": None,
+            "checkReason": None, "transientFailures": 0,
         }
         try:
             values = self.store.read_preferences()
@@ -1122,6 +1163,12 @@ class UpdateController:
                     self.prefs["lastSuccessfulCheck"] = last_success
                 if checked_version == self.version and isinstance(outcome, str) and outcome in CHECK_OUTCOMES:
                     self.prefs.update(checkOutcome=outcome, checkedVersion=self.version)
+                    reason = values.get("checkReason")
+                    if outcome == "network-error" and isinstance(reason, str) and reason in NETWORK_MESSAGES:
+                        self.prefs["checkReason"] = reason
+                        count = values.get("transientFailures")
+                        if reason in TRANSIENT_REASONS and type(count) is int and count > 0:
+                            self.prefs["transientFailures"] = min(count, len(CHECK_TRANSIENT_DELAYS) + 1)
                 elif self.prefs["retryAt"] > 0 and (
                     outcome == "rate-limited" or checked_version is None and "checkOutcome" not in values
                 ):
@@ -1152,6 +1199,14 @@ class UpdateController:
             self.check(automatic=True)
             self.closed.wait(60)
 
+    def _next_auto_check(self):
+        last = self.prefs["lastAttempt"]
+        failures = self.prefs["transientFailures"]
+        delay = CHECK_INTERVAL
+        if 0 < failures <= len(CHECK_TRANSIENT_DELAYS):
+            delay = CHECK_TRANSIENT_DELAYS[failures - 1]
+        return max(self.prefs["retryAt"], last + delay if last else 0)
+
     def status(self):
         with self.lock:
             try:
@@ -1160,10 +1215,15 @@ class UpdateController:
                 saved = {"phase": "error", "error": "本机更新状态无法读取。"}
             release = self.release or {}
             outcome = self.prefs["checkOutcome"]
-            check_error = CHECK_ERRORS.get(outcome, "")
+            reason = self.prefs["checkReason"]
+            check_error = NETWORK_MESSAGES.get(reason, CHECK_ERRORS.get(outcome, ""))
             if self.phase in BUSY_PHASES or (outcome == "manual-install" and release):
                 check_error = ""
             retry_at = self.prefs["retryAt"]
+            if outcome in ("network-error", "invalid-manifest"):
+                retry_at = max(retry_at, self.prefs["lastAttempt"] + CHECK_MANUAL_DELAY)
+            next_auto = self._next_auto_check() if self.prefs["autoCheck"] else 0
+            now = self.clock()
             phase = self.phase
             if saved.get("phase") == "restarting" or phase == "restarting":
                 phase = "restarting"
@@ -1185,7 +1245,10 @@ class UpdateController:
                 "lastSuccessfulCheck": self.prefs["lastSuccessfulCheck"],
                 "checkCached": self.check_cached,
                 "checkOutcome": outcome,
-                "retryAt": retry_at if retry_at > self.clock() else 0,
+                "checkReason": reason,
+                "checkMessage": check_error,
+                "retryAt": retry_at if retry_at > now else 0,
+                "nextAutoAt": next_auto if next_auto > now else 0,
                 "phase": phase,
                 "error": self.error or saved.get("error") or check_error,
             }
@@ -1211,14 +1274,14 @@ class UpdateController:
         with self.lock:
             now = self.clock()
             last_attempt = self.prefs["lastAttempt"]
-            if self.busy() or (automatic and (not self.prefs["autoCheck"] or last_attempt and now < last_attempt + CHECK_INTERVAL)):
+            if self.busy() or (automatic and (not self.prefs["autoCheck"] or now < self._next_auto_check())):
                 return False
             if now < self.prefs["retryAt"]:
                 return False
             if not automatic and self._recent_result(now):
                 self.check_cached = True
                 return True
-            if not automatic and last_attempt and now < last_attempt + 10:
+            if not automatic and last_attempt and now < last_attempt + CHECK_MANUAL_DELAY:
                 return False
             self.check_cached = False
             self.prefs["lastAttempt"] = int(now)
@@ -1235,7 +1298,7 @@ class UpdateController:
     def fetch_release(self):
         from ota_release import IncompatibleRelease, RateLimited, version_key
 
-        release, outcome, retry = None, "current", 0
+        release, outcome, retry, reason = None, "current", 0, None
         try:
             release = self.source.latest()
             if release:
@@ -1252,17 +1315,24 @@ class UpdateController:
         except RateLimited as exc:
             retry = math.ceil(self.clock()) + exc.retry_after
             outcome = "rate-limited"
-        except (ValueError, OSError, KeyError):
-            outcome = "network-error"
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            reason = check_failure_reason(exc)
+            outcome = "invalid-manifest" if reason == "manifest" else "network-error"
         with self.lock:
             checked_at = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat()
             if outcome in SUCCESSFUL_CHECKS:
                 self.release = release
                 self.prefs["lastSuccessfulCheck"] = checked_at
+            elif outcome == "invalid-manifest":
+                self.release = None
             self.phase, self.error = "idle", ""
             self.prefs["lastChecked"] = checked_at
             self.prefs["retryAt"] = retry
             self.prefs["checkOutcome"] = outcome
+            self.prefs["checkReason"] = reason if outcome == "network-error" else None
+            self.prefs["transientFailures"] = (min(self.prefs["transientFailures"] + 1,
+                                                   len(CHECK_TRANSIENT_DELAYS) + 1)
+                                               if reason in TRANSIENT_REASONS else 0)
             self.prefs["checkedVersion"] = self.version
             try:
                 self.save_preferences()

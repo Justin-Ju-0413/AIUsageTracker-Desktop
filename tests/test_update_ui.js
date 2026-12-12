@@ -169,6 +169,46 @@ test('installation waits for an explicit confirmation and a committed restart', 
   assert.equal(backend.reloads, 1);
 });
 
+test('a timeout labels a previous offer and shows separate manual and automatic deadlines', async () => {
+  const {backend,get,tick,delay} = panel();
+  const message = '读取 GitHub 更新信息超时，稍后可重试。';
+  Object.assign(backend.status, {phase:'error',checkOutcome:'network-error', checkMessage:message,
+    error:message, retryAt:initialTime/1000+2, nextAutoAt:initialTime/1000+900});
+  await settle();
+  assert.equal(get('error').hidden, true);
+  assert.equal(get('status').textContent,message);
+  assert.match(get('available').textContent,/上次成功检查/);
+  assert.equal(get('next-time').dateTime,new Date(initialTime+900000).toISOString());
+  assert.equal(get('check').disabled,true);
+  assert.equal(delay(),2000);
+  await tick(2000);
+  assert.equal(get('check').disabled,false);
+  assert.equal(get('retry').hidden,true);
+  assert.equal(get('next').hidden,false);
+  backend.status.autoCheck = false;
+  await tick();
+  assert.equal(get('next').hidden,true);
+  Object.assign(backend.status,{checkOutcome:'invalid-manifest',checkMessage:null,error:'',available:null});
+  await tick();
+  assert.match(get('status').textContent,/清单未通过校验/);
+  assert.equal(get('install').hidden,true);
+  Object.assign(backend.status,{checkOutcome:'current',phase:'idle',autoCheck:true});
+  await tick();
+  assert.equal(get('next').hidden,true);
+  assert.equal(get('status').textContent,'已是最新正式版。');
+});
+
+test('a manual-only release still explains the required action after a restart',async () => {
+  const {backend,get}=panel();
+  const message='当前发布包需要手动安装。';
+  Object.assign(backend.status,{phase:'error',checkOutcome:'manual-install',checkMessage:message,
+    error:message,available:null,installable:false});
+  await settle();
+  assert.equal(get('error').textContent,message);
+  assert.equal(get('error').hidden,false);
+  assert.equal(get('install').hidden,true);
+});
+
 test('rollback posts only after confirmation and same-version recovery reports the error', async () => {
   const {backend, get, tick} = panel();
   await settle();
