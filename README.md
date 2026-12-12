@@ -134,7 +134,9 @@ python overlay/dashboard.py
 
 文件进度只比较历史中登记的读取位置与历史目录下 `codex-sync/feed/rollout-ccusage.jsonl` 的大小。诊断不读取该文件的事件正文，也不会自动重启采集器。切换到云端统计时，面板隐藏本机诊断。
 
-同时配置 `AI_USAGE_TRACKER_CCUSAGE` 和 `AI_USAGE_TRACKER_CODEX_TIMEZONE` 并重启面板服务后，面板每分钟在后台发起一次 `ccusage codex daily` 离线对账。所用版本需支持 `--offline`、`--no-cost`、`--timezone`、`--json` 和日期范围。面板继续显示采集历史里的总量，连续两次发现当天的离线汇总高于采集历史时，会显示差额。两边对上后会清除落后提示。[ccusage Codex 数据源](https://github.com/ccusage/ccusage/blob/main/docs/guide/codex/index.md)
+同时配置 `AI_USAGE_TRACKER_CCUSAGE` 和 `AI_USAGE_TRACKER_CODEX_TIMEZONE` 并重启面板服务后，面板每分钟在后台发起一次 `ccusage codex daily` 离线对账。所用版本需支持 `--offline`、`--no-cost`、`--timezone`、`--json` 和日期范围。[ccusage Codex 数据源](https://github.com/ccusage/ccusage/blob/main/docs/guide/codex/index.md)
+
+今天首次出现正差额时，面板会等待下一轮复核。如果各模型都已追平上次的离线读数，只剩新产生的用量待采集，面板显示「采集中」。连续两轮离线总量较高且至少一个模型尚未追平前次读数时，才提示「数据落后」。面板始终使用采集历史的总量。
 
 离线命令在目标区间前后各多查一天，完整校验报告后只保留最近 30 个自然日。已结束日期按模型核对，只有至少一侧有记录的日期才计入分母。差异表的正数表示离线报告高于采集历史，负数表示低于采集历史。横线代表缺少记录，0 代表实际记录为零。总量相同但模型分布有差异时也会列出该日。核对结果只供查看，不会改写历史。
 

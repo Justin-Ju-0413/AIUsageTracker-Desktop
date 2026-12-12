@@ -94,6 +94,26 @@ class CodexCheckerTests(unittest.TestCase):
         self.history.return_value = {(TODAY, MODEL): 8}
         self.check("pending", 2)
 
+    def test_active_session_reaches_previous_cutoff_before_new_usage_arrives(self):
+        self.history.return_value = {(TODAY, MODEL): 6}
+        self.check("pending", 4)
+        for collected, expected in ((10, 20), (21, 31), (32, 42)):
+            self.history.return_value = {(TODAY, MODEL): collected}
+            self.runner.return_value = runner_result(daily_report(models={MODEL: {"totalTokens": expected}}))
+            self.check("advancing", 10)
+        self.check("lagging", 10)
+        self.history.return_value = {(TODAY, MODEL): 42}
+        self.check("current", 0)
+
+    def test_another_models_growth_cannot_mask_an_unreached_cutoff(self):
+        self.history.return_value = {(TODAY, MODEL): 7}
+        self.check("pending", 3)
+        self.history.return_value = {(TODAY, MODEL): 8, (TODAY, "other"): 20}
+        self.runner.return_value = runner_result(daily_report(models={
+            MODEL: {"totalTokens": 10}, "other": {"totalTokens": 30},
+        }))
+        self.check("lagging", 12)
+
     def test_mismatch_detects_equal_total_with_different_model_and_negative_delta(self):
         self.history.return_value = {(TODAY, "model-b"): 10}
         self.check("different", 0)

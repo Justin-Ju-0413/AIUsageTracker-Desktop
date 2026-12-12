@@ -97,7 +97,7 @@ class CodexChecker:
         self._thread = None
         self._result = None
         self._day = None
-        self._ahead = 0
+        self._previous_expected = None
 
     def start(self):
         with self._lock:
@@ -146,7 +146,7 @@ class CodexChecker:
         day = self.clock().date()
         today = day.isoformat()
         if today != self._day:
-            self._day, self._ahead = today, 0
+            self._day, self._previous_expected = today, None
         reason, completed = None, None
         stage = "report"
         try:
@@ -162,13 +162,22 @@ class CodexChecker:
                 if date_key == today
             })
             delta = sum(expected.values()) - sum(collected.values())
-            self._ahead = self._ahead + 1 if delta > 0 else 0
             if delta > 0:
-                state = "lagging" if self._ahead >= 2 else "pending"
+                # Active sessions add usage between every pair of samples. Only flag a
+                # persistent backlog when the previous model totals are still outstanding.
+                previous = self._previous_expected
+                if previous is None:
+                    state = "pending"
+                elif previous <= collected:
+                    state = "advancing"
+                else:
+                    state = "lagging"
+                self._previous_expected = expected
             else:
+                self._previous_expected = None
                 state = "current" if expected == collected else "different"
         except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
-            self._ahead = 0
+            self._previous_expected = None
             state, cache, delta, completed = "unavailable", {}, None, None
             if stage == "history":
                 reason = "history"

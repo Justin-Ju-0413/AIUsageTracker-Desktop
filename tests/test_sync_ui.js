@@ -94,6 +94,11 @@ async function exercisePanel() {
   check(diag('today').includes('105 Token') && diag('range').includes('2/5'), 'today vs closed dates');
   check(diag('rows').includes('+100') && diag('rows').includes('0—缺记录') && diag('rows').includes('模型不同'),
     'invalid discrepancy summaries');
+  f.check = {state:'advancing',delta:125};
+  f.collector = {state:'recent',age_seconds:20,feed:{state:'consumed'}};
+  await refreshUsage();
+  check(diag('today').includes('前次已追平') && diag('today').includes('125 Token') &&
+    !el('codex-check').classList.contains('attention') && !diag('rows'), 'new activity mistaken for stale data');
   f.broken = true;
   await refreshUsage();
   check(diag('history').includes('未找到') && !diag('rows') && !el('codex-check').textContent,

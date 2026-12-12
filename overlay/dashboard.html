@@ -516,6 +516,7 @@ function fillCollector() {
     ? '离线比采集'+(delta>0?'多 ':'少 ')+showNumber(Math.abs(delta))+' Token' : '';
   const today = {
     current:'逐模型用量一致', pending:detail ? detail+'，等待复核' : '等待首次核对',
+    advancing:'前次已追平，新用量待采集'+(detail ? '。'+detail : ''),
     different:detail || '总量相同，模型明细不同', lagging:detail || '采集落后于离线汇总'
   };
   byId('collector-today').textContent = failure ? '暂不可核验' :
@@ -564,6 +565,7 @@ function fillMetrics() {
   const discrepancy = Number.isSafeInteger(check?.delta) && check.delta > 0 ? check.delta : null;
   const results = {
     current:'今日 Codex 已核对', pending:'Codex 待再次核对', different:'Codex 用量与离线汇总不一致',
+    advancing:'Codex 采集中 · 前次已追平',
     lagging:'Codex 数据落后'+(discrepancy === null ? '' : ' · 少 '+showNumber(discrepancy)+' Token')
   };
   const result = Object.hasOwn(results,check?.state) ? results[check.state] :
