@@ -43,17 +43,47 @@ class CodexCheckerTests(unittest.TestCase):
         self.assertTrue(status["checked_at"].startswith(today + "T"))
         return cache
 
-    def test_matches_today_and_uses_an_offline_bounded_command(self):
+    def test_matches_today_and_uses_an_offline_padded_command(self):
         self.assertEqual(self.checker.snapshot(TODAY)[0]["state"], "pending")
         self.assertEqual(self.check("current", 0), {(TODAY, MODEL): (10, 4)})
         args, kwargs = self.runner.call_args
         self.assertEqual(args[0], [
             r"C:\Tools with spaces\ccusage.exe", "codex", "daily", "--offline", "--no-cost",
-            "--timezone", "Asia/Shanghai", "--json", "--since", "2026-11-03", "--until", TODAY,
+            "--timezone", "Asia/Shanghai", "--json", "--since", "2026-11-02", "--until", TOMORROW,
         ])
         self.assertEqual(kwargs["env"]["CCUSAGE_TELEMETRY_DISABLED"], "1")
         self.assertFalse(kwargs.get("shell", False))
         self.assertGreater(kwargs["timeout"], 0)
+
+    def test_local_window_discards_both_buffer_days_after_validating_the_report(self):
+        self.now = datetime(2024, 3, 29, 1)
+        dates = ["2024-02-28", "2024-02-29", "2024-03-29", "2024-03-30"]
+        report = {"daily": [daily_report(day)["daily"][0] for day in dates], "totals": {"totalTokens": 40}}
+        self.runner.return_value = runner_result(report)
+        self.history.return_value = {(day, MODEL): 10 for day in dates}
+        kept = self.check("current", 0, "2024-03-29")
+        self.assertEqual(set(kept), {("2024-02-29", MODEL), ("2024-03-29", MODEL)})
+        self.assertEqual(self.checker.snapshot("2024-03-29")[0]["completed"], {
+            "first": "2024-02-29", "last": "2024-03-28", "recorded": 1, "matched": 1, "differences": [],
+        })
+        report["totals"]["totalTokens"] -= 10
+        self.runner.return_value = runner_result(report)
+        self.assertEqual(self.check("unavailable", None, "2024-03-29"), {})
+        self.assertEqual(self.checker.snapshot("2024-03-29")[0]["reason"], "report")
+
+    def test_closed_days_compare_models_and_distinguish_absence_from_zero(self):
+        report = {"daily": [daily_report(day)["daily"][0] for day in ("2026-11-03", "2026-11-04", TODAY)],
+                  "totals": {"totalTokens": 30}}
+        self.runner.return_value = runner_result(report)
+        self.history.return_value = {(TODAY, MODEL): 10, ("2026-11-04", "other"): 10, ("2026-12-01", MODEL): 0}
+        self.check("current", 0)
+        closed = self.checker.snapshot(TODAY)[0]["completed"]
+        self.assertEqual((closed["recorded"], closed["matched"]), (3, 0))
+        self.assertEqual(closed["differences"], [
+            {"date": "2026-12-01", "report_tokens": None, "history_tokens": 0},
+            {"date": "2026-11-04", "report_tokens": 10, "history_tokens": 10},
+            {"date": "2026-11-03", "report_tokens": 10, "history_tokens": None},
+        ])
 
     def test_two_ahead_checks_then_history_catches_up(self):
         self.history.return_value = {(TODAY, MODEL): 6}
@@ -75,10 +105,16 @@ class CodexCheckerTests(unittest.TestCase):
         self.check("pending", 10)
         self.runner.side_effect = subprocess.TimeoutExpired("ccusage", 30)
         self.assertEqual(self.check("unavailable", None), {})
+        self.assertEqual(self.checker.snapshot(TODAY)[0]["reason"], "timeout")
+        self.runner.side_effect = FileNotFoundError("private-path")
+        self.assertEqual(self.check("unavailable", None), {})
+        self.assertEqual(self.checker.snapshot(TODAY)[0]["reason"], "command")
+        self.assertNotIn("private-path", str(self.checker.snapshot(TODAY)))
         self.runner.side_effect = None
         self.check("pending", 10)
         self.history.side_effect = OSError("history could not be read")
         self.assertEqual(self.check("unavailable", None), {})
+        self.assertEqual(self.checker.snapshot(TODAY)[0]["reason"], "history")
 
     def test_today_rollover_and_idle_empty_day(self):
         self.history.return_value = {}
