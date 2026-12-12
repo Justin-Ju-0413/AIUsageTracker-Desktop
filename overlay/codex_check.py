@@ -94,6 +94,7 @@ class CodexChecker:
         self.window_days = window_days
         self.cache_days = max(cache_days, window_days)
         self._older_cache = {}
+        self.first_result = threading.Event()
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._thread = None
@@ -200,3 +201,4 @@ class CodexChecker:
                   "delta": delta, "reason": reason, "completed": completed}
         with self._lock:
             self._result = (today, status, cache)
+        self.first_result.set()

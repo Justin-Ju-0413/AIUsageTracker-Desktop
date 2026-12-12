@@ -178,16 +178,25 @@ class LibraryTests(unittest.TestCase):
     def test_real_worker_runs_at_startup_and_can_stop(self):
         done = threading.Event()
         save = self.library.backup
+        self.cache.clear()
+        class Report:
+            def wait(inner, timeout):
+                self.assertLessEqual(timeout, 35)
+                self.cache[DAY, "sample"] = (100,80)
         def signal(automatic=False):
             save(automatic)
             done.set()
         with patch.object(self.library,"backup",side_effect=signal):
-            self.library.start()
+            self.library.start(Report())
             try:
                 self.assertTrue(done.wait(4))
             finally:
                 self.library.stop_event.set()
-        self.assertEqual(self.library.status()["backups"][0]["kind"], "auto")
+        saved = self.library.status()["backups"][0]
+        self.assertEqual(saved["kind"], "auto")
+        with self.library.connect() as db:
+            rows = self.library.snapshot(db,saved["id"])
+        self.assertEqual(rows[DAY,"codex","sample"]["cached_input"],80)
 
     def test_failed_export_never_publishes_a_partial_file(self):
         with patch.object(app.os, "fsync", side_effect=OSError("disk full")):

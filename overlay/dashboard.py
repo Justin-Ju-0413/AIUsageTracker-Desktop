@@ -962,8 +962,12 @@ class HistoryLibrary:
         token = handler.headers.get("X-Library-Token", "").encode("utf-8")
         return origin == self.origin and hmac.compare_digest(token, self.token.encode("ascii"))
 
-    def start(self):
+    def start(self, cache_ready=None):
         def worker():
+            # The first optional offline report can supply cache splits for the whole year.
+            # Wait on the backup thread only. A failed report must not stop backups.
+            if cache_ready is not None:
+                cache_ready.wait(35)
             while not self.stop_event.is_set():
                 try:
                     self.backup(automatic=True)
@@ -1032,6 +1036,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def library_request(self, path, write=False):
         library = getattr(self.server, "library", None)
+        if getattr(self.server, "library_error", False):
+            return self._json({"error": "无法初始化本机备份库，请检查数据目录和权限。"}, 503)
         if not library or (not write and path != "/library/status"):
             return self._json({"error": "本机数据中心不可用。"}, 404)
         if not library.allowed(self, write):
@@ -1204,7 +1210,7 @@ class Handler(BaseHTTPRequestHandler):
                     "error": "统计日期范围无效", "window_controls": self.window_controls,
                 }, status=400)
             history = None
-            library_enabled = bool(getattr(self.server, "library", None))
+            library_enabled = bool(getattr(self.server, "library", None) or getattr(self.server, "library_error", False))
             try:
                 snapshot = self.get_codex_snapshot(now.date().isoformat())
                 history, snapshot, recovered = self.local_view(snapshot)
@@ -1380,8 +1386,9 @@ def main(updates=None):
                     cache=lambda: checker.snapshot(date.today().isoformat())[1] if checker else {},
                 )
                 server.library = library
-                library.start()
+                library.start(checker.first_result if checker is not None else None)
             except (OSError, ValueError, sqlite3.Error):
+                server.library_error = True
                 log("本机用量备份目录无法初始化")
 
         log("dashboard listening on http://127.0.0.1:%d" % port)

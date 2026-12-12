@@ -11,8 +11,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from email.message import Message
 from http import HTTPStatus
+from http.client import HTTPConnection
 from unittest.mock import patch
 from urllib.request import BaseHandler, ProxyHandler, build_opener
 from urllib.response import addinfourl
@@ -151,7 +153,8 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
             roaming = temp / "Roaming"
             sentinels = {
                 local_data / "AIUsageTracker" / "usage.db": b"monitor database fixture",
-                roaming / "token-usage-widget" / "history.json": b'{"days": {}}',
+                roaming / "token-usage-widget" / "history.json":
+                    b'{"days":{"2026-01-01":{"codex":{"fixture":{"tokens":125}}}}}',
                 app / "widget-pos.json": b'{"x": 123, "y": 456}',
             }
             for path, value in sentinels.items():
@@ -176,6 +179,20 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
                     target, nonce = self.apply(store, port, identities, TARGET, nonce)
                     self.assertEqual(store.runtime(), store.locate(target))
                     self.assertEqual(store.view()["previous"], BASELINE)
+                    if os.name == "nt":
+                        def has_backup():
+                            with closing(HTTPConnection("127.0.0.1", port, timeout=3)) as client:
+                                client.request("GET", "/library/status")
+                                response = client.getresponse()
+                                self.assertEqual(response.status, 200)
+                                entries = json.load(response)["backups"]
+                                if not entries:
+                                    return False
+                                self.assertEqual(len(entries), 1)
+                                self.assertEqual(entries[0]["tokens"], 125)
+                                self.assertTrue(entries[0]["valid"])
+                                return True
+                        self.assertTrue(ota._wait_for(has_backup, 5))
                     version, nonce = self.apply(store, port, identities, BASELINE, nonce, rollback=True)
                     self.assertEqual(version, BASELINE)
                     self.assertEqual(store.runtime(), app)
