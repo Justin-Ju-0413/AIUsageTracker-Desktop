@@ -211,6 +211,36 @@ button.pie-key:hover {background:var(--wash)}
 .sync-issues dt {color:var(--soft);font-size:11px}
 .sync-issues dd {margin:0;overflow-wrap:anywhere;font-weight:600}
 .sync-issues .minor {margin-top:4px}
+#library-dialog {width:min(420px,calc(100% - 24px));font-size:12px}
+#library-dialog .minor {font-size:11px;line-height:1.6}
+#library-dialog .control {font-size:12px}
+#library-dialog .dates {display:inline-flex;margin:2px 0 8px}
+#library-dialog .dates button {font-size:12px;padding:3px 12px}
+#library-dialog .update-settings {margin:3px 0 5px}
+#library-dialog .update-settings label {font-weight:600}
+#library-dialog .library-heading {margin-top:12px;border-top:1px solid var(--rule);padding-top:7px;font-weight:600}
+#library-dialog .library-heading button {font-weight:400}
+#library-list {max-height:215px;overflow:auto;padding:1px;margin:1px 0}
+.backup-row {display:block;width:100%;padding:7px 6px;border-bottom:1px solid var(--rule);text-align:left}
+.backup-row:hover,.backup-row[aria-pressed=true] {background:var(--wash)}
+.backup-row:focus-visible {outline-offset:-2px}
+.backup-row .line {gap:4px;flex-wrap:wrap}
+.backup-row .backup-time {font-weight:600;font-variant-numeric:tabular-nums}
+.backup-row .minor {margin-top:2px}
+.backup-row .verified,#library-result {color:var(--sage)}
+.backup-row .invalid {color:var(--danger)}
+.backup-row .inspect {color:var(--clay)}
+#library-confirm {background:var(--wash);margin:8px 0}
+#library-confirm p {margin:3px 0}
+#library-confirm strong {font-size:13px}
+#library-result,#library-error,#library-problem {overflow-wrap:anywhere;margin-top:8px}
+#library-dialog .library-field {display:grid;gap:4px;margin:6px 0}
+#library-dialog select {min-width:0;max-width:100%;padding:4px}
+#export-description,#library-saved {overflow-wrap:anywhere}
+#library-saved {margin-top:8px}
+#export-description {padding:7px 9px;background:var(--wash);border-radius:4px;margin:7px 0}
+#library-notice {margin-top:5px;color:var(--amber)}
+#library-dialog .backup-footer {margin-top:8px}
 @media(max-width:375px){
   main{padding-inline:11px}.grab{padding-inline:10px}
   .dates button{padding-inline:6px}#source-filter{max-width:40%}
@@ -223,6 +253,7 @@ button.pie-key:hover {background:var(--wash)}
   <h1><img class="brand-mark" src="/logo.png" width="22" height="22" alt="" onerror="this.hidden = true">AI 用量</h1>
   <div class="actions"><span id="stamp" title="面板正在读取用量">读取中</span>
     <button class="control" id="refresh" title="立即刷新" aria-label="立即刷新">↻</button>
+    <button class="control" id="library-entry" aria-haspopup="dialog" aria-controls="library-dialog" aria-expanded="false" hidden>数据</button>
     <button class="control" id="update-entry" aria-haspopup="dialog" aria-controls="update-dialog" aria-expanded="false" hidden>更新</button>
     <button class="control" id="sync-entry" aria-haspopup="dialog" aria-controls="sync-dialog" aria-expanded="false" hidden>同步</button>
     <button class="control" id="btn-pin" title="切换置顶" aria-pressed="false" hidden>置顶</button>
@@ -260,6 +291,7 @@ button.pie-key:hover {background:var(--wash)}
     <p class="notice" id="collector-hint" hidden></p>
   </section>
   <p id="status-usage" class="notice" role="status" hidden></p>
+  <p id="library-notice" class="minor" role="status" hidden></p>
   <section class="block" aria-label="订阅额度">
     <div class="section-head"><h2>订阅额度</h2><span class="section-aside" id="quota-aside"></span></div>
     <div id="quotas"><p class="empty">读取中…</p></div>
@@ -338,6 +370,53 @@ button.pie-key:hover {background:var(--wash)}
     <button class="more" id="more" aria-controls="details-list" aria-expanded="false" hidden></button>
   </section>
 </main>
+<dialog class="update-dialog" id="library-dialog" aria-labelledby="library-title">
+  <header class="section-head">
+    <h2 id="library-title">本机数据</h2>
+    <form method="dialog"><button class="control" id="library-close" aria-label="关闭本机数据窗口">关闭</button></form>
+  </header>
+  <div class="dates" role="group" aria-label="数据操作">
+    <button id="library-backups-tab" aria-controls="library-backups" aria-pressed="true">备份与恢复</button>
+    <button id="library-export-tab" aria-controls="library-export" aria-pressed="false">导出明细</button>
+  </div>
+  <section id="library-backups">
+    <div class="update-settings">
+      <label><input type="checkbox" id="library-auto">自动备份</label>
+      <button class="control primary-action" id="library-backup">立即备份</button>
+    </div>
+    <p class="minor">启动时及每小时检查一次，仅在用量明细变化时保存。手动备份长期保留。</p>
+    <div class="line library-heading">
+      <span id="library-count">历史备份</span><button id="library-reload" class="back">刷新列表</button>
+    </div>
+    <div id="library-list" aria-label="历史备份列表"></div>
+    <div id="library-confirm" class="update-confirmation" hidden>
+      <strong id="library-confirm-title"></strong>
+      <p id="library-confirm-stats"></p>
+      <p id="library-confirm-days" class="minor" hidden></p>
+      <p id="library-confirm-explain" class="minor"></p>
+      <div class="update-actions">
+        <button id="library-accept" class="control primary-action">确认补齐</button>
+        <button id="library-cancel" class="control">取消</button>
+      </div>
+    </div>
+    <button id="library-undo" class="back" hidden>撤销上次恢复</button>
+    <p id="library-problem" class="notice" hidden></p>
+    <p class="minor backup-footer">仅补齐本机面板缺失的记录。采集器文件保持不变，补齐内容不上传。</p>
+  </section>
+  <section id="library-export" hidden>
+    <label class="library-field">导出范围<select class="control" id="export-scope"></select></label>
+    <p id="export-description"></p>
+    <p class="minor">按日期、来源和模型逐行导出总量、输入、输出、缓存读取和非缓存输入。缺失值在 CSV 中留空，在 JSON 中记为 null。实测零值保留。</p>
+    <div class="update-actions">
+      <button id="export-csv" class="control primary-action">导出 CSV</button>
+      <button id="export-json" class="control">导出 JSON</button>
+    </div>
+    <p class="minor" id="library-saved">文件保存在 %LOCALAPPDATA%\AIUsageTracker\exports</p>
+    <button id="export-open" class="back" hidden>打开导出目录</button>
+  </section>
+  <p id="library-result" role="status" hidden></p>
+  <p id="library-error" role="alert" class="update-error" hidden></p>
+</dialog>
 <dialog class="update-dialog" id="update-dialog" aria-labelledby="update-title">
   <header class="section-head">
     <h2 id="update-title">软件更新</h2>
@@ -1257,8 +1336,8 @@ function checkPendingSync() {
   syncTimer = setTimeout(refreshSync,500);
 }
 
-function chooseDevice(scope) {
-  if (usageScope === scope) return;
+function chooseDevice(scope, reset=false) {
+  if (!reset && usageScope === scope) return;
   usageScope = scope;
   if (usageRequest) usageRequest.abort();
   if (calendarRequest) calendarRequest.abort.abort();
@@ -1269,6 +1348,7 @@ function chooseDevice(scope) {
       today:'',updated:'',historyStart:null,historyUpdatedAt:null,codexCheck:null,collector:null,model:''});
     clearHeat();
     fillCollector();
+    status('library-notice','');
     for (const id of ['kpi-today','kpi-all']) {
       byId(id).textContent='—';
       byId(id).title='';
@@ -1287,8 +1367,201 @@ function chooseDevice(scope) {
     byId('details-list').replaceChildren(element('p','empty','正在读取所选设备的用量…'));
   });
   checkPendingSync();
-  refreshUsage();
+  return refreshUsage();
 }
+
+// The library is local-only. It never reads the sync session or writes to the collector.
+(() => {
+  const dialog = byId('library-dialog'), entry = byId('library-entry');
+  const list = byId('library-list'), scope = byId('export-scope');
+  const formatter = new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'medium',hour12:false});
+  let saved=null, pending=null, busy=false, selected=null;
+  function dateText(value) {
+    const date = Date.parse(value);
+    return Number.isFinite(date) ? formatter.format(date) : '时间未知';
+  }
+  function summary(item) {
+    return item.days+' 天 · '+showNumber(item.rows)+' 条 · '+showNumber(item.tokens)+' Token';
+  }
+  function currentSelection() {
+    if (usageScope !== 'local' || !state.hasUsage) return null;
+    const days = scopedDays();
+    if (!days.length) return null;
+    return {start:days[0].date,end:days.at(-1).date,source:state.source,
+      model:state.model || (state.tab==='models' && state.expanded) || ''};
+  }
+  function describeExport() {
+    let text='本机全部日期、来源和模型，包含已补齐的记录。';
+    if (scope.value==='current' && selected) {
+      const dates=selected.start===selected.end ? selected.start : selected.start+' 至 '+selected.end;
+      text=[dates,selected.source || '全部来源',selected.model || '全部模型'].join(' · ');
+    } else if (scope.value && scope.value!=='all') {
+      const item=saved.backups.find(b=>b.id===Number(scope.value));
+      if (item) text=item.first+' 至 '+item.last+' · '+summary(item);
+    }
+    byId('export-description').textContent=text;
+  }
+  function clearConfirm() {
+    pending=null;
+    byId('library-confirm').hidden=true;
+    for (const name of ['title','stats','days','explain']) byId('library-confirm-'+name).textContent='';
+    for(const row of list.children) row.removeAttribute('aria-pressed');
+  }
+  function tab(exporting) {
+    clearConfirm();
+    status('library-error','');
+    status('library-result','');
+    byId('library-backups').hidden=exporting;
+    byId('library-export').hidden=!exporting;
+    byId('library-backups-tab').setAttribute('aria-pressed',String(!exporting));
+    byId('library-export-tab').setAttribute('aria-pressed',String(exporting));
+    if (exporting) describeExport();
+  }
+  async function request(action, payload) {
+    const options={cache:'no-store',mode:'same-origin',credentials:'omit',signal:AbortSignal.timeout(15000)};
+    if (payload) Object.assign(options,{method:'POST',body:JSON.stringify(payload),
+      headers:{'Content-Type':'application/json','X-Library-Token':saved.token}});
+    const response=await fetch('/library/'+action,options);
+    const result=await response.json();
+    if (!response.ok) {
+      const failure=new Error();
+      failure.userMessage=result.error;
+      throw failure;
+    }
+    return result;
+  }
+  async function run(work) {
+    if (busy) return;
+    busy=entry.disabled=true;
+    dialog.setAttribute('aria-busy','true');
+    status('library-result','');
+    status('library-error','');
+    function controls() {
+      for (const el of dialog.querySelectorAll('button:not(#library-close),input,select')) {
+        el.disabled=busy || el.hasAttribute('data-invalid') || (!saved && el.id!=='library-reload');
+      }
+    }
+    controls();
+    try {
+      await work();
+    } catch (error) {
+      clearConfirm();
+      if (saved) byId('library-auto').checked=saved.auto;
+      status('library-error',error.userMessage || '操作结果未确认，请刷新列表或检查导出目录。');
+    } finally {
+      busy=entry.disabled=false;
+      dialog.removeAttribute('aria-busy');
+      controls();
+    }
+  }
+  async function reload() {
+    clearConfirm();
+    saved=await request('status');
+    selected=currentSelection();
+    byId('library-auto').checked=saved.auto;
+    byId('library-undo').hidden=!saved.lastRecovery;
+    byId('library-count').textContent='历史备份 · '+saved.backups.length+' 份';
+    status('library-problem',saved.problem || '');
+    const options=[new Option('本机全部历史','all')];
+    if (selected) options.push(new Option('当前本机筛选','current'));
+    const rows=[];
+    for (const item of saved.backups) {
+      const row=element('button','backup-row');
+      row.dataset.backup=String(item.id);
+      const head=element('span','line');
+      const name=(item.kind==='auto'?'自动':'手动')+' · '+dateText(item.created);
+      head.append(element('span','backup-time',name),element('span',item.valid?'inspect':'invalid',
+        item.valid?'预览 ›':'校验失败'));
+      row.append(head);
+      if (item.valid) {
+        const body=element('span','line minor');
+        body.append(element('span','',summary(item)),element('span','verified','校验通过'));
+        row.append(body);
+        options.push(new Option('备份 · '+name,String(item.id)));
+      } else row.setAttribute('data-invalid','');
+      rows.push(row);
+    }
+    list.replaceChildren(...rows);
+    if (!rows.length) list.append(element('p','minor','还没有备份。可点击「立即备份」保存本机用量。'));
+    scope.replaceChildren(...options);
+    describeExport();
+  }
+  function confirmBox(action, title, message, days, note, label) {
+    pending=action;
+    byId('library-confirm-title').textContent=title;
+    byId('library-confirm-stats').textContent=message;
+    status('library-confirm-days',days);
+    byId('library-confirm-explain').textContent=note;
+    byId('library-accept').hidden=!action;
+    byId('library-accept').textContent=label;
+    byId('library-confirm').hidden=false;
+    byId('library-confirm').scrollIntoView({block:'nearest'});
+  }
+  entry.addEventListener('click',()=>{
+    tab(false);
+    dialog.showModal();
+    entry.setAttribute('aria-expanded','true');
+    run(reload);
+  });
+  dialog.addEventListener('close',()=>{entry.setAttribute('aria-expanded','false');clearConfirm();});
+  byId('library-backups-tab').addEventListener('click',()=>tab(false));
+  byId('library-export-tab').addEventListener('click',()=>tab(true));
+  byId('library-reload').addEventListener('click',()=>run(reload));
+  byId('library-auto').addEventListener('change',event=>{
+    const auto=event.target.checked;
+    run(async()=>{
+      await request('settings',{auto});
+      saved.auto=auto;
+      status('library-result',auto ? '已开启自动备份。' : '自动备份已关闭，已有备份保留。');
+    });
+  });
+  byId('library-backup').addEventListener('click',()=>run(async()=>{
+    await request('backup',{});
+    await reload();
+    list.scrollTop=0;
+    status('library-result','已保存本机用量备份。');
+  }));
+  list.addEventListener('click',e=>{
+    const row=e.target.closest('button[data-backup]');
+    if (!row || row.disabled) return;
+    const id=Number(row.dataset.backup);
+    run(async()=>{
+      clearConfirm();
+      const info=await request('preview',{id});
+      row.setAttribute('aria-pressed','true');
+      const title=info.add.rows ? '将补齐 '+summary(info.add) : '没有缺失记录';
+      const dates=info.dates.length ? '涉及日期 '+info.dates.map(day=>day.replaceAll('-','‑')).join('、')+(info.add.days>info.dates.length?' 等':'') : '';
+      confirmBox(info.add.rows ? {action:'restore',body:{id,stamp:info.stamp}} : null,
+        title,'保留现有 '+showNumber(info.keep)+' 条记录，其中 '+showNumber(info.conflicts)+' 条与备份数值不同。',
+        dates,(info.damaged?'原历史不完整。':'')+'同一天、来源和模型已有记录时优先使用本机值。可撤销恢复。','确认补齐');
+    });
+  });
+  byId('library-cancel').addEventListener('click',clearConfirm);
+  byId('library-undo').addEventListener('click',()=>{
+    clearConfirm();
+    confirmBox({action:'undo',body:{id:saved.lastRecovery}},'撤销上次恢复？',
+      '仅移除上次补齐的面板记录。','','保留所有备份及采集器原始记录。','确认撤销');
+  });
+  byId('library-accept').addEventListener('click',()=>{
+    if (!pending) return;
+    const {action,body}=pending;
+    run(async()=>{
+      const result=await request(action,body);
+      clearConfirm();
+      if (usageScope==='local') await chooseDevice('local',true);
+      await reload();
+      status('library-result',action==='undo'?'已撤销上次恢复。':'已补齐 '+result.add.rows+' 条本机记录。');
+    });
+  });
+  scope.addEventListener('change',()=>{describeExport();status('library-result','');status('library-error','');});
+  for (const format of ['csv','json']) byId('export-'+format).addEventListener('click',()=>run(async()=>{
+    const selection=scope.value==='all'?{}:scope.value==='current'?selected:{backup:Number(scope.value)};
+    const info=await request('export',{format,selection});
+    byId('export-open').hidden=false;
+    status('library-result','已导出 '+summary(info)+'。文件名为 '+info.name);
+  }));
+  byId('export-open').addEventListener('click',()=>run(()=>request('open',{})));
+})();
 
 function checkDeviceName() {
   const name = byId('sync-name').value;
@@ -1526,6 +1799,7 @@ async function refreshUsage() {
     const data=await readJSON(usageUrl(),error=>{
       if (usageRequest !== request) return;
       failure = error?.collector;
+      if (usageScope==='local') byId('library-entry').hidden=demoMode || !error?.library_enabled;
       if (typeof error?.window_controls === 'boolean') setWindowControls(error.window_controls);
     },request);
     if (usageRequest !== request) return;
@@ -1535,6 +1809,12 @@ async function refreshUsage() {
       return;
     }
     const next=normalize(data);
+    if (usageScope==='local') {
+      byId('library-entry').hidden=demoMode || !data.library_enabled;
+      const message = data.recovered_rows === null ? '恢复记录不可读，仅显示原始用量。' :
+        data.recovered_rows ? '本机已从备份补齐 '+showNumber(data.recovered_rows)+' 条记录。' : '';
+      status('library-notice',(data.partial_source?'原始历史不完整。':'')+message);
+    }
     setWindowControls(data.window_controls !== false);
     preserveView(()=>{
       Object.assign(state,next,{hasUsage:true});

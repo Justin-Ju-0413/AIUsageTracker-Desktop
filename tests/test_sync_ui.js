@@ -21,6 +21,8 @@ function installFixture() {
         {date:'2026-12-07',history_tokens:0,report_tokens:null},
         {date:'2026-12-06',history_tokens:10,report_tokens:10}]}},
     status: {configured:true, signedIn:false, enabled:false, phase:'idle', devices:[], token:'fixture'},
+    library:{token:'local-fixture',auto:true,backups:[{id:7,kind:'auto',created:'2026-12-09T03:00:00Z',valid:false}]},
+    exports:[],
     posts: [], devicesRead: [],
   };
   const f = window.fixture;
@@ -29,6 +31,28 @@ function installFixture() {
     const {pathname, searchParams} = new URL(url, 'http://fixture.invalid');
     const s = f.status;
     let data = {};
+    if (pathname.startsWith('/library/')) {
+      const library=f.library;
+      if (pathname==='/library/status') return Response.json(library);
+      if (options.method!=='POST' || options.headers['X-Library-Token']!==library.token) throw Error('library token');
+      const body=JSON.parse(options.body);
+      if (pathname==='/library/settings') library.auto=body.auto;
+      else if (pathname==='/library/backup') library.backups.unshift({id:8,kind:'manual',valid:true,
+        created:f.recent,days:2,rows:5,tokens:410,first:'2026-12-01',last:'2026-12-02'});
+      else if (pathname==='/library/preview') data={id:body.id,stamp:'preview',keep:2,conflicts:1,
+        add:{days:2,rows:3,tokens:310},dates:['2026-12-01','2026-12-02']};
+      else if (pathname==='/library/restore') {
+        if (body.id!==8 || body.stamp!=='preview') throw Error('unconfirmed restore');
+        if (f.changed) return Response.json({error:'已变化，请重新预览。'},{status:409});
+        library.lastRecovery=11;
+        data={add:{rows:3}};
+      } else if (pathname==='/library/undo' && body.id===11) library.lastRecovery=null;
+      else if (pathname==='/library/export') {
+        f.exports.push(body);
+        data={days:1,rows:1,tokens:50,name:'fixture.'+body.format};
+      } else throw Error(pathname);
+      return Response.json(data);
+    }
     if (options.method === 'POST') {
       f.posts.push(pathname);
       if (pathname === '/sync/login') {
@@ -75,8 +99,9 @@ function installFixture() {
       data = {today, days, window_controls:false, history_start:'2025-01-01',
         history_updated_at:start ? f.annual : f.recent};
       if (pathname === '/analytics.json' && !start) {
-        if (f.broken) return Response.json({collector:{state:'missing'}},{status:503});
-        Object.assign(data,{collector:f.collector,codex_check:f.check});
+        if (f.broken) return Response.json({collector:{state:'missing'},library_enabled:true},{status:503});
+        Object.assign(data,{collector:f.collector,codex_check:f.check,library_enabled:true,
+          recovered_rows:f.library.lastRecovery ? 3 : 0});
       }
     } else if (pathname === '/data.json') data = {quotas:[]};
     else if (pathname !== '/updates/status') throw Error(pathname);
@@ -137,6 +162,41 @@ async function exercisePanel() {
     'refresh discarded selected date, model, or expansion');
   el('details-list').querySelector('button.row').click();
   check(el('details-list').querySelector('[data-part="cached"]')?.textContent.includes('40'), 'model detail');
+  await click('library-entry');
+  check(el('library-list').firstChild.disabled,'corrupt snapshot available');
+  await click('library-auto');
+  check(f.library.auto===false && !el('library-auto').checked,'auto setting');
+  await click('library-backup');
+  check(el('library-list').children.length===2 && !el('library-list').firstChild.disabled,'manual backup');
+  await click('library-export-tab');
+  await select('export-scope','current');
+  await click('export-csv');
+  check(f.exports[0].selection.start==='2026-12-02' && f.exports[0].selection.end==='2026-12-02' &&
+    f.exports[0].selection.model==='sample' && f.exports[0].format==='csv','current filter export');
+  await select('export-scope','8');
+  await click('export-json');
+  check(f.exports[1].selection.backup===8 && !el('export-open').hidden &&
+    el('library-result').textContent.includes('fixture.json'),'snapshot export');
+  await click('library-backups-tab');
+  el('library-list').firstChild.click();
+  await settle();
+  check(!f.library.lastRecovery && el('library-confirm-stats').textContent.includes('1 条'),'preview mutated data');
+  f.changed=true;
+  await click('library-accept');
+  check(!f.library.lastRecovery && el('library-confirm').hidden &&
+    el('library-error').textContent.includes('重新预览'),'stale preview');
+  f.changed=false;
+  el('library-list').firstChild.click();
+  await settle();
+  await click('library-accept');
+  check(f.library.lastRecovery===11 && el('library-notice').textContent.includes('3 条'),'confirmed supplement');
+  await click('library-undo');
+  await click('library-cancel');
+  check(f.library.lastRecovery===11,'undo ran before confirmation');
+  await click('library-undo');
+  await click('library-accept');
+  check(!f.library.lastRecovery && el('library-notice').hidden,'undo did not refresh');
+  await click('library-close');
   await chart('bar');
   check(el('heat-view').hidden && !heat().length && el('model-filter').value==='' &&
     el('detail-scope').textContent.includes('175 Token'), 'rolling range restoration');
@@ -153,6 +213,7 @@ async function exercisePanel() {
     !el('codex-check').classList.contains('attention') && !diag('rows'), 'new activity mistaken for stale data');
   f.broken = true;
   await refreshUsage();
+  check(!el('library-entry').hidden,'recovery not reachable with damaged history');
   check(diag('history').includes('未找到') && !diag('rows') && !el('codex-check').textContent,
     'history error retained old diagnostics');
   f.broken = false;
@@ -169,6 +230,10 @@ async function exercisePanel() {
   check(el('collector-panel').hidden && el('collector-toggle').hidden && !diag('feed'), 'local info in cloud view');
   check(f.devicesRead.includes('device-b'), 'missing device request');
   el('sync-dialog').close();
+  await click('library-entry');
+  await click('library-export-tab');
+  check(![...el('export-scope').options].some(option=>option.value==='current'),'cloud filter offered as local');
+  await click('library-close');
   await chart('heat');
   check(heat().length===365 && !part('cached') && part('unknownInput')==='355', 'cloud inferred a cache split');
   await select('source-filter','agent');
@@ -296,7 +361,7 @@ const browsers = process.env.CHROME_PATH ? [['Custom Chromium',process.env.CHROM
   ['Chrome',path.join(process.env.ProgramFiles || '', 'Google/Chrome/Application/chrome.exe')],
 ];
 for (const [name,browser] of browsers) {
-  test(name+' — heatmap, Token breakdown, offline sync, differences, rename, retry and logout', async () => {
+  test(name+' — backups, recovery, exports, heatmap, Token breakdown and offline sync', async () => {
     assert.ok(fs.existsSync(browser), 'Missing '+name+'. Set CHROME_PATH to test one browser locally.');
     await runBrowser(browser);
   });
