@@ -11,8 +11,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
+from datetime import date, timedelta
 from email.message import Message
 from http import HTTPStatus
+from http.client import HTTPConnection
 from unittest.mock import patch
 from urllib.request import BaseHandler, ProxyHandler, build_opener
 from urllib.response import addinfourl
@@ -25,7 +28,8 @@ from dashboard import StaticReleaseSource
 from ota_release import LATEST_URL, RELEASES_URL, IncompatibleRelease, RateLimited, ReleaseError, _GitHubRedirect
 
 
-TARGET = "v0.2.2"
+BASELINE = "v0.2.2"
+TARGET = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
 LATEST_MANIFEST = f"{RELEASES_URL}/latest/download/{RELEASE_MANIFEST_ASSET}"
 TAG_MANIFEST = f"{RELEASES_URL}/download/{TARGET}/{RELEASE_MANIFEST_ASSET}"
 CDN_MANIFEST = "https://release-assets.githubusercontent.com/fixtures/manifest"
@@ -132,7 +136,7 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
             temp = Path(temporary).resolve()
             app = temp / "portable"
             app.mkdir()
-            current, _ = build_package("v0.2.1", temp / "baseline")
+            current, _ = build_package(BASELINE, temp / "baseline")
             archive, checksum = build_package(TARGET, temp / "candidate")
             github = GitHubFixture(archive.with_name(RELEASE_MANIFEST_ASSET).read_bytes())
             for path in (archive, checksum):
@@ -148,9 +152,11 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
                         (app / Path(name).name).write_bytes(package.read(name))
             local_data = temp / "Local"
             roaming = temp / "Roaming"
+            closed_day = (date.today() - timedelta(days=35)).isoformat()
             sentinels = {
                 local_data / "AIUsageTracker" / "usage.db": b"monitor database fixture",
-                roaming / "token-usage-widget" / "history.json": b'{"days": {}}',
+                roaming / "token-usage-widget" / "history.json":
+                    json.dumps({"days":{closed_day:{"codex":{"fixture":{"tokens":125}}}}}).encode(),
                 app / "widget-pos.json": b'{"x": 123, "y": 456}',
             }
             for path, value in sentinels.items():
@@ -162,7 +168,7 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
                 test_socket.bind(("127.0.0.1", 0))
                 port = test_socket.getsockname()[1]
             nonce = secrets.token_urlsafe(32)
-            identities = [("v0.2.1", nonce)]
+            identities = [(BASELINE, nonce)]
             with patch.dict(os.environ, {
                 "LOCALAPPDATA": str(local_data), "APPDATA": str(roaming),
                 "AI_USAGE_TRACKER_HISTORY": str(roaming / "token-usage-widget" / "history.json"),
@@ -170,13 +176,44 @@ class PackagedOTAIntegrationTests(unittest.TestCase):
             }):
                 initial = ota._launch(store, store.runtime(), nonce, port)
                 try:
-                    self.assertTrue(ota._wait_for_dashboard(initial, port, "v0.2.1", nonce))
+                    self.assertTrue(ota._wait_for_dashboard(initial, port, BASELINE, nonce))
                     store.stage(source, release)
                     target, nonce = self.apply(store, port, identities, TARGET, nonce)
                     self.assertEqual(store.runtime(), store.locate(target))
-                    self.assertEqual(store.view()["previous"], "v0.2.1")
-                    version, nonce = self.apply(store, port, identities, "v0.2.1", nonce, rollback=True)
-                    self.assertEqual(version, "v0.2.1")
+                    self.assertEqual(store.view()["previous"], BASELINE)
+                    if os.name == "nt":
+                        def request(path, token=None, kind=None):
+                            with closing(HTTPConnection("127.0.0.1", port, timeout=3)) as client:
+                                if token:
+                                    client.request("POST",path,json.dumps({"kind":kind}),{
+                                        "Content-Type":"application/json","Origin":f"http://127.0.0.1:{port}",
+                                        "X-Library-Token":token})
+                                else:
+                                    client.request("GET",path)
+                                response = client.getresponse()
+                                self.assertEqual(response.status, 200)
+                                return json.load(response)
+
+                        def has_reports():
+                            info = request("/library/status")
+                            if not info["backups"]:
+                                return False
+                            self.assertEqual(len(info["backups"]), 1)
+                            self.assertEqual(info["backups"][0]["tokens"], 125)
+                            self.assertTrue(info["backups"][0]["valid"])
+                            for kind in ("week", "month"):
+                                report = request("/library/reports",info["token"],kind)["report"]
+                                if not report:
+                                    return False
+                                self.assertEqual(report["tokens"],125)
+                                self.assertEqual(report["recorded"],1)
+                            return True
+
+                        self.assertTrue(request("/settings/status")["pinned"])
+                        self.assertEqual(request("/sync/status"), {"configured": False})
+                        self.assertTrue(ota._wait_for(has_reports, 5))
+                    version, nonce = self.apply(store, port, identities, BASELINE, nonce, rollback=True)
+                    self.assertEqual(version, BASELINE)
                     self.assertEqual(store.runtime(), app)
                     self.assertEqual(store.view()["previous"], target)
                     self.assertEqual({path: path.read_bytes() for path in sentinels}, sentinels)

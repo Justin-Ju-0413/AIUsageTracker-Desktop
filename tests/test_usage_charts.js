@@ -2,7 +2,8 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const {period, shift, buckets, pieSlices, pieGradient, linePoints} = require("../overlay/usage_charts.js");
+const {period, shift, buckets, pieSlices, pieGradient, linePoints,
+  tokenComposition, activity, activityRange, heatBands, heatLevel} = require("../overlay/usage_charts.js");
 
 test("a Monday-based week crosses year boundaries and current week ends on server today", () => {
   assert.deepEqual(period("week", "2025-12-31", "2026-01-02"), {
@@ -91,4 +92,91 @@ test("line positions align with point cells and distinguish gaps from zero value
   assert.deepEqual(linePoints([1], 80, 70), [{x: 40, y: 10}]);
   assert.deepEqual(linePoints([undefined, -1, null], 80, 70), [null, null, null]);
   assert.deepEqual(linePoints([], 80, 70), []);
+});
+
+test("cache reads stay within input and only confirmed splits count as fresh", () => {
+  const rows = [
+    {tokens:100, input:90, output:10, cached_input:80},
+    {tokens:20, input:10, output:10, cached_input:0},
+    {tokens:60, input:45, output:15},
+    {tokens:25, input:20, output:5, cached_input:21},
+    {tokens:10, input:10, output:10}, {tokens:2, input:null, output:null},
+  ];
+  const summary = tokenComposition(rows);
+  assert.deepEqual(summary.parts, {cached:80, fresh:20, unknownInput:65, output:40, unsplit:12});
+  assert.equal(summary.total, 217);
+  assert.equal(Object.values(summary.parts).reduce((a,b)=>a+b), summary.total);
+  assert.equal(summary.verifiedRows,2);
+  assert.equal(summary.splitRows,4);
+  assert.equal(summary.cacheShare,0.8);
+});
+
+test("unknown input composition is distinct from measured zero cache reads", () => {
+  assert.equal(tokenComposition([{tokens:5,input:5,output:0}]).cacheShare,null);
+  assert.equal(tokenComposition([{tokens:5,input:5,output:0,cached_input:0}]).cacheShare,0);
+  assert.equal(tokenComposition([{tokens:0,input:0,output:0,cached_input:0}]).cacheShare,null);
+  assert.equal(tokenComposition([{tokens:2.5}]),null);
+  assert.equal(tokenComposition([{tokens:Number.MAX_SAFE_INTEGER},{tokens:1}]),null);
+});
+
+function sampleDays(today, length) {
+  const end = Date.parse(today);
+  return Array.from({length}, (_,i) => ({
+    date:new Date(end-(length-1-i)*86400000).toISOString().slice(0,10),rows:[],
+  }));
+}
+
+test("daily means skip gaps, include zero, and compare two equal periods through yesterday", () => {
+  const days = sampleDays("2026-12-12",90);
+  for (const [index,tokens] of [[-16,999],[-15,20],[-9,0],[-8,15],[-2,25],[-1,1000]]) {
+    days.at(index).rows.push({source_id:"a",model:"x",tokens});
+  }
+  days.at(-1).rows.push({source_id:"b",model:"x",tokens:2000},{source_id:"a",model:"y",tokens:50});
+  const stats=activity(days,"a","x");
+  assert.equal(stats.recorded,6);
+  assert.equal(stats.average,2059/6);
+  assert.deepEqual(stats.peak,{date:"2026-12-12",value:1000});
+  assert.equal(stats.prior.average,10);
+  assert.equal(stats.recent.average,20);
+  assert.equal(stats.change,1);
+  assert.equal(stats.values.at(-9).value,0);
+  assert.equal(stats.values.at(-10).value,null);
+  assert.equal(activity(days).peak.value,3050);
+  assert.equal(activity(days,"b","y").average,null);
+});
+
+test("annual view compares 30-day means with no fabricated growth on a zero baseline", () => {
+  const days=sampleDays("2024-12-31",365);
+  const row=tokens=>({tokens,source_id:"codex",model:"demo"});
+  days.at(-61).rows.push(row(0));
+  days.at(-31).rows.push(row(120));
+  days.at(-1).rows.push(row(120));
+  const stats=activity(days);
+  assert.equal(stats.span,30);
+  assert.equal(stats.change,null);
+  assert.equal(stats.peak.date,"2024-12-31");
+  days.at(-61).rows=[row(240)];
+  assert.equal(activity(days).change,-0.5);
+  assert.equal(activity(days,"unknown").peak,null);
+});
+
+test("heatmap covers 90 or 365 consecutive dates once with Monday at the top", () => {
+  for (const end of ["2024-02-29","2025-01-01","2026-12-12","2027-01-03"]) {
+    for (const length of [90,365]) {
+      const days=sampleDays(end,length);
+      const span=activityRange(end,length);
+      assert.equal(span.start,days[0].date);
+      assert.equal(span.end,end);
+      const bands=heatBands(activity(days).values);
+      assert.equal(bands.length,length===365?2:1);
+      assert.deepEqual(bands.flatMap(b=>b.cells.map(c=>c.date)),days.map(d=>d.date));
+      for (const band of bands) {
+        assert.ok(band.width<=27);
+        assert.equal(new Set(band.cells.map(c=>c.x*7+c.y)).size,band.cells.length);
+        for (const c of band.cells) assert.equal(c.y,(new Date(c.date).getUTCDay()+6)%7);
+      }
+    }
+  }
+  assert.deepEqual([null,0,1,25,50,100].map(v=>heatLevel(v,100)),[-1,0,1,2,3,4]);
+  assert.throws(()=>activityRange("2026-12-12",400), RangeError);
 });

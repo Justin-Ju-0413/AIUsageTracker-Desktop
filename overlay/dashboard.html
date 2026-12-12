@@ -55,6 +55,19 @@ main {flex:1;min-height:0;overflow:auto;padding:0 17px 13px;scrollbar-gutter:sta
 .minor,.section-aside,.axis,.quota-meta {font-size:10.5px;color:var(--soft)}
 .usage-meta {padding:6px 0 0;display:flex;justify-content:space-between;gap:2px 10px;flex-wrap:wrap}
 .usage-meta .attention {color:var(--amber);font-weight:650}
+#collector-toggle {display:inline-flex;gap:5px;align-items:center;padding:0;color:var(--clay);font-weight:600}
+#collector-toggle::after {content:"";width:5px;height:5px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-1px) rotate(45deg)}
+#collector-toggle[aria-expanded=true]::after {transform:translateY(2px) rotate(225deg)}
+#collector-panel {margin-top:6px;padding:9px 11px;background:var(--wash);border-radius:6px;font-size:12px;overflow-wrap:anywhere}
+#collector-panel dl {display:grid;grid-template-columns:auto 1fr;gap:5px 12px;margin:0}
+#collector-panel dt {color:var(--soft)}
+#collector-panel dd {margin:0;font-variant-numeric:tabular-nums}
+#collector-panel .notice {font-size:11px}
+#collector-panel .table-scroll {max-height:145px;overflow:auto;margin-top:7px}
+#collector-panel table {width:100%;font-size:11px;border-collapse:collapse;font-variant-numeric:tabular-nums}
+#collector-panel th,#collector-panel td {text-align:right;padding:4px 2px;border-top:1px solid var(--rule)}
+#collector-panel th {position:sticky;top:0;background:var(--wash)}
+#collector-panel :is(th,td):first-child {text-align:left;white-space:nowrap}
 section.block {padding:11px 0;border-bottom:1px solid var(--rule)}
 .section-head,.detail-head,.line {justify-content:space-between}
 .section-head {margin-bottom:7px}
@@ -76,7 +89,33 @@ h2 {font:650 16px/1.35 var(--serif);white-space:nowrap}
 .dates button {font-size:11px;padding:3px 8px;border-radius:4px;white-space:nowrap}
 .dates [aria-pressed=true] {background:var(--clay);color:#fffaf2}
 .scope-controls select {font-size:11.5px;height:27px;border:1px solid var(--rule);border-radius:5px;background:var(--paper);padding:1px 4px}
-#source-filter {max-width:44%}
+#chart-controls {flex-wrap:nowrap}
+#chart-controls .dates {flex-shrink:0}
+#source-filter,#model-filter {min-width:0;max-width:48%;text-overflow:ellipsis}
+#heat-controls .dates {flex:none}
+#heat-view {font-size:11px;font-variant-numeric:tabular-nums}
+.heat-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:8px 0 6px;border-top:1px solid var(--rule)}
+.heat-stat {display:grid;justify-items:start;gap:1px;color:var(--soft);font-size:11px;min-width:0;padding:0 8px;text-align:left}
+.heat-stat:first-child {padding-left:0}
+.heat-stat+.heat-stat {border-left:1px solid var(--rule)}
+.heat-stat strong {font:600 18px/1.3 var(--serif);color:var(--ink);overflow-wrap:anywhere}
+#heat-peak:not(:disabled) strong {color:var(--clay);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+.heat-grid {display:grid;grid-template-columns:15px repeat(var(--weeks),minmax(0,1fr));grid-template-rows:15px repeat(7,13px);gap:3px;margin-bottom:7px}
+#heat-map.annual .heat-grid {gap:2px;grid-template-rows:15px repeat(7,10px)}
+.heat-grid span {color:var(--soft);font-size:10px;align-self:center;white-space:nowrap}
+.heat-cell {min-width:0;min-height:0;padding:0;border-radius:2px;background:var(--level)}
+[data-level="-1"] {--level:transparent;border:1px dashed #c9bcac}
+[data-level="0"] {--level:#ded6ca}
+[data-level="1"] {--level:#efd4bf}
+[data-level="2"] {--level:#dc9d77}
+[data-level="3"] {--level:#bd6b46}
+[data-level="4"] {--level:#8b422c}
+.heat-cell:hover,.heat-cell:focus-visible,.heat-cell[aria-pressed=true] {outline:2px solid var(--ink);outline-offset:0;z-index:1}
+.heat-key,.heat-key span {display:flex;align-items:center;gap:4px}
+.heat-key {justify-content:space-between;color:var(--soft);font-size:10px}
+.heat-key i {width:10px;height:10px}
+#heat-comparison {margin-top:5px}
+#detail-scope {overflow-wrap:anywhere;min-width:0}
 .calendar-nav {display:flex;align-items:center;gap:6px;min-width:0}
 .calendar-nav button {width:24px;padding:0;font:16px/1 var(--serif)}
 .calendar-nav button:disabled {opacity:.45}
@@ -104,11 +143,24 @@ button.pie-key:hover {background:var(--wash)}
 .chart-message {display:flex;align-items:baseline;gap:6px;margin-bottom:4px}
 .chart-message .notice {margin-top:0}
 .detail-head {flex-wrap:wrap;gap:4px}
+.summary-line .back {flex:none;white-space:nowrap}
 .tabbar {gap:2px}
 .tabbar button {font-size:12px;padding:3px 7px;color:var(--soft);border-bottom:2px solid transparent}
 .tabbar [aria-selected=true] {color:var(--clay);border-bottom-color:var(--clay);font-weight:650}
 #detail-scope {margin:4px 0}
-#cache-scope {margin:0 0 4px}
+.composition {margin:6px 0 4px;font-size:11.5px}
+.composition summary {cursor:pointer;color:var(--clay);font-weight:600;list-style:none}
+.composition summary:focus-visible {outline:2px solid var(--clay);outline-offset:2px}
+.composition summary .line {align-items:baseline}
+.composition summary .minor {flex:1;text-align:right;font-weight:400}
+.composition summary .line::after {content:"⌄";font:14px/1 Arial}
+.composition[open] summary .line::after {transform:rotate(180deg)}
+.token-bar {display:flex;height:7px;margin:5px 0;border-radius:3px;overflow:hidden;background:var(--wash)}
+.token-bar i {background:var(--shade)}
+.token-part {display:grid;grid-template-columns:minmax(0,1fr) auto 48px;gap:6px;align-items:center;padding:3px 0;font-variant-numeric:tabular-nums}
+.token-part span:first-child::before {content:"";display:inline-block;width:8px;height:8px;background:var(--shade);margin-right:6px;border-radius:2px}
+.token-part span:last-child {text-align:right;color:var(--soft)}
+.token-note {margin:4px 0;line-height:1.6}
 .row {display:grid;grid-template-columns:minmax(0,1fr) auto 10px;align-items:center;gap:7px;width:100%;padding:7px 0;text-align:left;border-bottom:1px solid #e7dfd2}
 .row:hover {background:var(--wash)}
 .row-name {min-width:0;overflow-wrap:anywhere;font-size:12px}
@@ -137,6 +189,110 @@ button.pie-key:hover {background:var(--wash)}
 .update-notes p {white-space:pre-wrap;overflow-wrap:anywhere;max-height:130px;overflow:auto;font-size:12px;margin-top:4px}
 .update-dialog a {color:var(--clay)}
 .update-error {overflow-wrap:anywhere;color:var(--danger)}
+.sync-scope {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.sync-scope select {min-width:0;max-width:66%}
+.sync-label {display:grid;gap:4px;font-size:12px;margin-top:8px}
+.sync-label input {width:100%;font:inherit}
+#sync-name-form {margin-top:10px;font-size:12px}
+#sync-name-form .line {gap:6px;margin-top:4px}
+#sync-name {flex:1;min-width:0;font:inherit}
+#sync-name:focus-visible {outline:2px solid var(--clay);outline-offset:1px}
+#sync-name-pending {color:var(--amber);margin-left:6px;font-size:11px}
+.sync-devices {padding-left:18px;margin:8px 0 0;font-size:12px;overflow-wrap:anywhere}
+#sync-entry.has-issues::after {content:"";display:inline-block;margin-left:4px;width:6px;height:6px;border-radius:50%;background:var(--clay);vertical-align:middle}
+.sync-issues {border-block:1px solid var(--rule);margin-top:10px;padding-block:8px;font-size:12px}
+.sync-issues summary {color:var(--amber);font-weight:650;cursor:pointer}
+.sync-issues ul {list-style:none;margin:0;padding:0;max-height:min(35vh,270px);overflow:auto}
+.sync-issues li {padding:8px 3px 6px 0;font-variant-numeric:tabular-nums}
+.sync-issues li + li {border-top:1px solid var(--rule)}
+.sync-issues .line {flex-wrap:wrap;gap:2px 6px}
+.sync-issues .line span {color:var(--clay)}
+.sync-issues dl {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:4px 0}
+.sync-issues dt {color:var(--soft);font-size:11px}
+.sync-issues dd {margin:0;overflow-wrap:anywhere;font-weight:600}
+.sync-issues .minor {margin-top:4px}
+#library-dialog {width:min(420px,calc(100% - 24px));font-size:12px}
+#library-dialog .minor {font-size:11px;line-height:1.6}
+#library-dialog .control {font-size:12px}
+#library-dialog .dates {display:inline-flex;margin:2px 0 8px}
+#library-dialog .dates button {font-size:12px;padding:3px 12px}
+#library-dialog .update-settings {margin:3px 0 5px}
+#library-dialog .update-settings label {font-weight:600}
+#library-dialog .library-heading {margin-top:12px;border-top:1px solid var(--rule);padding-top:7px;font-weight:600}
+#library-dialog .library-heading button {font-weight:400}
+#library-list {max-height:215px;overflow:auto;padding:1px;margin:1px 0}
+.backup-row {display:block;width:100%;padding:7px 6px;border-bottom:1px solid var(--rule);text-align:left}
+.backup-row:hover,.backup-row[aria-pressed=true] {background:var(--wash)}
+.backup-row:focus-visible {outline-offset:-2px}
+.backup-row .line {gap:4px;flex-wrap:wrap}
+.backup-row .backup-time {font-weight:600;font-variant-numeric:tabular-nums}
+.backup-row .minor {margin-top:2px}
+.backup-row .verified,#library-result {color:var(--sage)}
+.backup-row .invalid {color:var(--danger)}
+.backup-row .inspect {color:var(--clay)}
+#library-confirm {background:var(--wash);margin:8px 0}
+#library-confirm p {margin:3px 0}
+#library-confirm strong {font-size:13px}
+#library-result,#library-error,#library-problem {overflow-wrap:anywhere;margin-top:8px}
+#library-dialog .library-field {display:grid;gap:4px;margin:6px 0}
+#library-dialog select {min-width:0;max-width:100%;padding:4px}
+#export-description,#library-saved {overflow-wrap:anywhere}
+#library-saved {margin-top:8px}
+#export-description {padding:7px 9px;background:var(--wash);border-radius:4px;margin:7px 0}
+#library-notice {margin-top:5px;color:var(--amber)}
+#library-dialog .backup-footer {margin-top:8px}
+#settings-dialog,#report-dialog {width:min(424px,calc(100% - 22px));font-size:12px}
+.panel-tools {display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:8px 0}
+.panel-tools .dates {display:inline-flex}
+.panel-fields {padding:0;margin:0;border:0;min-width:0}
+.panel-fields .control {font-size:12px}
+.panel-fields :disabled {opacity:.6}
+.panel-fields .minor {font-size:11px;line-height:1.55}
+.panel-fields select {min-width:0;max-width:100%}
+.pref-group {border-top:1px solid var(--rule);padding:10px 0}
+.pref-group strong {font-size:13px}
+.pref-group label,.pref-switch {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.pref-switch {padding:11px 0;border-top:1px solid var(--rule);cursor:pointer}
+.pref-switch span,.pref-switch small {display:block}
+.pref-switch strong {font-size:13px}
+.pref-switch small {margin-top:3px}
+#settings-dialog input[type=checkbox] {accent-color:var(--clay);width:16px;height:16px;flex:none;margin:0}
+.pref-path {display:block;overflow-wrap:anywhere;background:var(--wash);font:11.5px/1.5 "Segoe UI",system-ui,sans-serif;padding:7px 9px;border-radius:5px;margin:6px 0}
+#prefs-zone {min-width:0;width:65%;font:inherit}
+.panel-success {color:var(--sage);overflow-wrap:anywhere;margin-top:8px}
+.trend-title {display:flex;align-items:center;gap:9px}
+#report-entry {font-size:11px;color:var(--clay);padding:2px 6px;height:auto}
+#report-period {flex:1}
+.report-total {padding:10px 0 8px;border-block:1px solid var(--rule)}
+.report-total .line {align-items:baseline;flex-wrap:wrap;gap:5px}
+#report-tokens {font:500 27px/1.2 var(--serif);letter-spacing:-.02em;overflow-wrap:anywhere}
+.report-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin-top:9px}
+.report-grid div {padding:0 8px;min-width:0}
+.report-grid div:first-child {padding-left:0}
+.report-grid div+div {border-left:1px solid var(--rule)}
+.report-grid b {display:block;font-size:16px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#report-summary {margin-top:9px;color:var(--soft)}
+.report-sub {font-size:13px;margin:11px 0 4px}
+.report-rank {display:grid;grid-template-columns:minmax(0,1fr) auto 48px;align-items:center;gap:3px 6px;font-variant-numeric:tabular-nums;padding:4px 0}
+.report-rank span:first-child {overflow-wrap:anywhere}
+.report-rank span:nth-child(3) {color:var(--soft);text-align:right}
+.report-track {height:4px;background:var(--wash);border-radius:4px;grid-column:1/-1;overflow:hidden}
+.report-track i {display:block;height:100%;background:var(--clay);border-radius:4px}
+#report-sources .report-track i {background:var(--sage)}
+.rank-scroll {max-height:126px;overflow:auto;padding-right:4px}
+.report-sub small {margin-left:8px;color:var(--soft);font-size:10.5px;font-weight:400}
+.report-note {margin:7px 0;background:var(--wash);border-radius:5px;padding:7px 9px}
+#report-anomalies {margin-top:3px;max-height:92px;overflow:auto}
+#report-anomalies .line {font-variant-numeric:tabular-nums;padding:2px 0}
+#report-anomalies .high {color:var(--clay)}
+#report-anomalies .low {color:var(--sage)}
+#report-files {margin:9px 0 0}
+@media(max-width:410px) {
+  #stamp {display:none}
+  .actions {gap:2px}
+  .actions .control {padding-inline:4px}
+  .panel-tools {gap:4px}
+}
 @media(max-width:375px){
   main{padding-inline:11px}.grab{padding-inline:10px}
   .dates button{padding-inline:6px}#source-filter{max-width:40%}
@@ -149,12 +305,19 @@ button.pie-key:hover {background:var(--wash)}
   <h1><img class="brand-mark" src="/logo.png" width="22" height="22" alt="" onerror="this.hidden = true">AI 用量</h1>
   <div class="actions"><span id="stamp" title="面板正在读取用量">读取中</span>
     <button class="control" id="refresh" title="立即刷新" aria-label="立即刷新">↻</button>
+    <button class="control" id="library-entry" aria-haspopup="dialog" aria-controls="library-dialog" aria-expanded="false" hidden>数据</button>
     <button class="control" id="update-entry" aria-haspopup="dialog" aria-controls="update-dialog" aria-expanded="false" hidden>更新</button>
+    <button class="control" id="sync-entry" aria-haspopup="dialog" aria-controls="sync-dialog" aria-expanded="false" hidden>同步</button>
+    <button class="control" id="settings-entry" aria-haspopup="dialog" aria-controls="settings-dialog" aria-expanded="false" hidden>设置</button>
     <button class="control" id="btn-pin" title="切换置顶" aria-pressed="false" hidden>置顶</button>
     <button class="control" id="btn-close" title="关闭挂件" aria-label="关闭挂件" hidden>×</button>
   </div>
 </header>
 <main id="content">
+  <div class="sync-scope" id="sync-scope" hidden>
+    <label for="sync-device">统计设备</label>
+    <select id="sync-device" class="control"><option value="local">本机</option></select>
+  </div>
   <section class="metrics" aria-label="全部来源用量概览">
     <div class="primary"><p class="metric-label">今日 Token</p><p class="metric" id="kpi-today">—</p><p class="minor" id="today-date"></p></div>
     <div class="secondary"><p class="metric-label">近 15 天累计</p><p class="metric" id="kpi-all">—</p><p class="minor" id="kpi-period"></p></div>
@@ -163,8 +326,25 @@ button.pie-key:hover {background:var(--wash)}
     <p id="history-stamp" class="minor" title="历史采集时间">采集时间未知</p>
     <p class="minor" title="总量按各来源记录汇总">Codex 总量含缓存读取</p>
     <p id="codex-check" class="minor" role="status">Codex 暂不可核验</p>
+    <button id="collector-toggle" class="minor" aria-controls="collector-panel" aria-expanded="false" hidden>采集诊断</button>
   </div>
+  <section id="collector-panel" aria-label="本机采集诊断" hidden>
+    <dl>
+      <dt>历史记录</dt><dd id="collector-history"></dd>
+      <dt>Codex 文件</dt><dd id="collector-feed"></dd>
+      <dt>今日核对</dt><dd id="collector-today"></dd>
+      <dt id="collector-range-label">历史核对</dt><dd id="collector-range"></dd>
+    </dl>
+    <div class="table-scroll" id="collector-differences" hidden>
+      <table aria-label="Codex 已结束日期的用量差异，单位 Token">
+        <thead><tr><th>日期</th><th>采集</th><th>离线</th><th>差异</th></tr></thead>
+        <tbody id="collector-rows"></tbody>
+      </table>
+    </div>
+    <p class="notice" id="collector-hint" hidden></p>
+  </section>
   <p id="status-usage" class="notice" role="status" hidden></p>
+  <p id="library-notice" class="minor" role="status" hidden></p>
   <section class="block" aria-label="订阅额度">
     <div class="section-head"><h2>订阅额度</h2><span class="section-aside" id="quota-aside"></span></div>
     <div id="quotas"><p class="empty">读取中…</p></div>
@@ -172,8 +352,13 @@ button.pie-key:hover {background:var(--wash)}
     <p id="status-quota" class="notice" role="status" hidden></p>
   </section>
   <section class="block" aria-labelledby="chart-heading">
-    <div class="section-head"><h2 id="chart-heading">用量趋势</h2><span class="section-aside" id="chart-period"></span></div>
-    <div class="scope-controls">
+    <div class="section-head">
+      <div class="trend-title"><h2 id="chart-heading">用量趋势</h2>
+        <button class="control" id="report-entry" aria-haspopup="dialog" aria-controls="report-dialog" aria-expanded="false" hidden>周报 / 月报</button>
+      </div>
+      <span class="section-aside" id="chart-period"></span>
+    </div>
+    <div class="scope-controls" id="period-controls">
       <select id="period-mode" aria-label="周期视图">
         <option value="rolling">快捷范围</option><option value="week">按周</option><option value="month">按月</option><option value="year">按年</option>
       </select>
@@ -186,14 +371,34 @@ button.pie-key:hover {background:var(--wash)}
         <button id="period-next" class="control" aria-label="下一周期">›</button>
       </div>
     </div>
-    <div class="scope-controls">
+    <div class="scope-controls" id="heat-controls" hidden>
+      <div class="dates" role="group" aria-label="热力图范围">
+        <button data-activity-days="90" aria-pressed="true" id="heat-90">近 90 天</button>
+        <button data-activity-days="365" aria-pressed="false" id="heat-365">近 365 天</button>
+      </div>
+      <select id="model-filter" aria-label="模型筛选"><option value="">全部模型</option></select>
+    </div>
+    <div class="scope-controls" id="chart-controls">
       <div class="dates" role="group" aria-label="图表类型">
-        <button data-chart="bar" aria-pressed="true">柱状图</button><button data-chart="line" aria-pressed="false">折线图</button><button data-chart="pie" aria-pressed="false">饼图</button>
+        <button data-chart="bar" aria-pressed="true">柱状图</button><button data-chart="line" aria-pressed="false">折线图</button><button data-chart="pie" aria-pressed="false">饼图</button><button data-chart="heat" aria-pressed="false">热力图</button>
       </div>
       <select id="source-filter" aria-label="数据源"><option value="">全部来源</option></select>
     </div>
     <div id="calendar-message" class="chart-message" hidden><p id="calendar-status" class="notice" role="status"></p><button id="calendar-retry" class="back" hidden>重试</button></div>
     <div id="chart-info" class="chart-info"></div>
+    <div id="heat-view" hidden>
+      <div class="heat-stats">
+        <div class="heat-stat"><span>有记录日均</span><strong id="heat-mean"></strong><span class="minor" id="heat-count"></span></div>
+        <button class="heat-stat" id="heat-peak"><span>单日峰值</span><strong id="heat-high"></strong><span class="minor" id="heat-high-day"></span></button>
+        <div class="heat-stat"><span id="heat-change-label"></span><strong id="heat-change"></strong><span class="minor" id="heat-baseline"></span></div>
+      </div>
+      <div id="heat-map" role="group" aria-label="每日用量，左右键切换周，上下键切换日"></div>
+      <div class="heat-key" title="颜色越深，表示用量越接近本区间的单日峰值。">
+        <span><i class="heat-cell" data-level="-1"></i>无记录　<i class="heat-cell" data-level="0"></i>零用量</span>
+        <span>少<i class="heat-cell" data-level="1"></i><i class="heat-cell" data-level="2"></i><i class="heat-cell" data-level="3"></i><i class="heat-cell" data-level="4"></i>多</span>
+      </div>
+      <p id="heat-comparison" class="minor"></p>
+    </div>
     <div id="trend-chart">
       <div id="chart-plane" class="chart-plane">
         <canvas id="chart-line" aria-hidden="true" hidden></canvas>
@@ -212,11 +417,155 @@ button.pie-key:hover {background:var(--wash)}
       <button id="tab-models" role="tab" aria-controls="details-list" aria-selected="false" tabindex="-1">模型</button>
     </div></div>
     <div class="summary-line"><p id="detail-scope" class="minor"></p><button class="back" id="day-back" hidden>返回区间</button><button class="back" id="source-back" hidden>清除来源</button></div>
-    <p id="cache-scope" class="minor" hidden></p>
+    <details id="composition" class="composition" hidden>
+      <summary id="composition-toggle">
+        <span class="line">Token 构成<span id="composition-summary" class="minor"></span></span>
+        <span id="composition-bar" class="token-bar" aria-hidden="true"></span>
+      </summary>
+      <div id="composition-values"></div>
+    </details>
     <div id="details-list" role="tabpanel" aria-labelledby="tab-sources"><p class="empty">读取中…</p></div>
     <button class="more" id="more" aria-controls="details-list" aria-expanded="false" hidden></button>
   </section>
 </main>
+<dialog class="update-dialog" id="settings-dialog" aria-labelledby="prefs-title">
+  <header class="section-head"><h2 id="prefs-title">设置</h2>
+    <form method="dialog"><button class="control" id="prefs-close">关闭</button></form>
+  </header>
+  <fieldset class="panel-fields" id="prefs-fields">
+    <div class="panel-tools">
+      <div class="dates" role="group" aria-label="设置分类">
+        <button id="prefs-source-tab" aria-pressed="true" aria-controls="prefs-source">采集与核对</button>
+        <button id="prefs-auto-tab" aria-pressed="false" aria-controls="prefs-auto">自动任务</button>
+      </div>
+    </div>
+    <section id="prefs-source">
+      <div class="pref-group">
+        <strong>本机用量历史</strong>
+        <output class="pref-path" id="prefs-history-path"></output>
+        <p class="minor" id="prefs-history-info"></p>
+        <div class="panel-tools" id="prefs-history-tools">
+          <button class="control" id="prefs-pick-history">选择历史文件</button>
+          <button class="back" id="prefs-default-history">使用默认来源</button>
+        </div>
+      </div>
+      <div class="pref-group">
+        <label><strong>Codex 离线核对</strong><input id="prefs-check" type="checkbox"></label>
+        <p class="minor">与本机 Codex 日志核对用量，仅选择可信的 ccusage.exe。</p>
+        <output id="prefs-tool-path" class="pref-path"></output>
+        <div class="panel-tools">
+          <button class="control" id="prefs-detect">自动查找</button>
+          <button class="control" id="prefs-pick-tool">选择程序</button>
+        </div>
+        <label>采集时区<input id="prefs-zone" class="control" list="prefs-zones" autocomplete="off" maxlength="108"></label>
+        <datalist id="prefs-zones"></datalist>
+        <p class="minor">请与 Windows 和采集器使用的自然日保持一致。</p>
+      </div>
+      <div class="line">
+        <button class="back" id="prefs-reset">恢复启动配置</button>
+        <button class="control primary-action" id="prefs-apply">保存并应用</button>
+      </div>
+    </section>
+    <section id="prefs-auto" hidden>
+      <p class="minor">开关即时生效。备份与报告按当前本机数据源单独保存，面板服务运行时每小时检查一次。</p>
+      <label class="pref-switch"><span><strong>自动备份</strong><small class="minor">本机用量有变化时保留一份快照</small></span><input type="checkbox" id="prefs-backup"></label>
+      <label class="pref-switch"><span><strong>每周用量报告</strong><small class="minor">周一汇总上周一至周日的用量</small></span><input type="checkbox" id="prefs-week"></label>
+      <label class="pref-switch"><span><strong>每月用量报告</strong><small class="minor">每月 1 日汇总上一个自然月</small></span><input type="checkbox" id="prefs-month"></label>
+      <label class="pref-switch" id="prefs-update-row"><span><strong>检查软件更新</strong><small class="minor">每日检查正式版，安装仍需确认</small></span><input type="checkbox" id="prefs-update"></label>
+    </section>
+  </fieldset>
+  <p id="prefs-warning" class="notice" role="status" hidden></p>
+  <p id="prefs-result" class="panel-success" role="status" hidden></p>
+  <p id="prefs-error" class="notice update-error" role="alert" hidden></p>
+</dialog>
+<dialog class="update-dialog" id="report-dialog" aria-labelledby="report-title">
+  <header class="section-head"><h2 id="report-title">本机用量报告</h2>
+    <form method="dialog"><button class="control" id="report-close">关闭</button></form>
+  </header>
+  <fieldset class="panel-fields" id="report-fields">
+    <div class="panel-tools">
+      <div class="dates" role="group" aria-label="报告类型">
+        <button id="report-week" aria-pressed="true">周报</button><button id="report-month" aria-pressed="false">月报</button>
+      </div>
+      <select id="report-period" class="control" aria-label="报告周期"></select>
+    </div>
+    <p class="minor" id="report-mode"></p>
+    <p id="report-empty" class="report-note" hidden></p>
+    <section id="report-content" hidden>
+      <div class="report-total">
+        <div class="line"><strong id="report-tokens"></strong><span id="report-coverage" class="minor"></span></div>
+        <div class="report-grid">
+          <div><span class="minor">记录日均</span><b id="report-mean"></b></div>
+          <div><span class="minor">日均环比</span><b id="report-change"></b></div>
+          <div><span class="minor">单日峰值</span><b id="report-peak"></b></div>
+        </div>
+        <p class="minor" id="report-summary"></p>
+      </div>
+      <h3 class="report-sub">模型排行<small id="report-models-count"></small></h3>
+      <div class="rank-scroll" id="report-models" tabindex="0" aria-label="模型排行"></div>
+      <h3 class="report-sub">来源排行<small id="report-sources-count"></small></h3>
+      <div class="rank-scroll" id="report-sources" tabindex="0" aria-label="来源排行"></div>
+      <p class="report-note" id="report-cache"></p>
+      <h3 class="report-sub">用量波动</h3>
+      <p class="minor" id="report-rule"></p><div id="report-anomalies" tabindex="0" aria-label="波动日期"></div>
+      <p class="minor" id="report-time"></p>
+    </section>
+    <div class="panel-tools" id="report-files">
+      <button class="control" id="report-refresh">重新生成</button>
+      <button class="control primary-action" id="report-export">导出 Markdown</button>
+      <button class="back" id="report-open" hidden>打开导出目录</button>
+    </div>
+  </fieldset>
+  <p id="report-result" class="panel-success" role="status" hidden></p>
+  <p id="report-error" class="notice update-error" role="alert" hidden></p>
+</dialog>
+<dialog class="update-dialog" id="library-dialog" aria-labelledby="library-title">
+  <header class="section-head">
+    <h2 id="library-title">本机数据</h2>
+    <form method="dialog"><button class="control" id="library-close" aria-label="关闭本机数据窗口">关闭</button></form>
+  </header>
+  <div class="dates" role="group" aria-label="数据操作">
+    <button id="library-backups-tab" aria-controls="library-backups" aria-pressed="true">备份与恢复</button>
+    <button id="library-export-tab" aria-controls="library-export" aria-pressed="false">导出明细</button>
+  </div>
+  <section id="library-backups">
+    <div class="update-settings">
+      <label><input type="checkbox" id="library-auto">自动备份</label>
+      <button class="control primary-action" id="library-backup">立即备份</button>
+    </div>
+    <p class="minor">启动时及每小时检查一次，仅在用量明细变化时保存。手动备份长期保留。</p>
+    <div class="line library-heading">
+      <span id="library-count">历史备份</span><button id="library-reload" class="back">刷新列表</button>
+    </div>
+    <div id="library-list" aria-label="历史备份列表"></div>
+    <div id="library-confirm" class="update-confirmation" hidden>
+      <strong id="library-confirm-title"></strong>
+      <p id="library-confirm-stats"></p>
+      <p id="library-confirm-days" class="minor" hidden></p>
+      <p id="library-confirm-explain" class="minor"></p>
+      <div class="update-actions">
+        <button id="library-accept" class="control primary-action">确认补齐</button>
+        <button id="library-cancel" class="control">取消</button>
+      </div>
+    </div>
+    <button id="library-undo" class="back" hidden>撤销上次恢复</button>
+    <p id="library-problem" class="notice" hidden></p>
+    <p class="minor backup-footer">仅补齐本机面板缺失的记录。采集器文件保持不变，补齐内容不上传。</p>
+  </section>
+  <section id="library-export" hidden>
+    <label class="library-field">导出范围<select class="control" id="export-scope"></select></label>
+    <p id="export-description"></p>
+    <p class="minor">按日期、来源和模型逐行导出总量、输入、输出、缓存读取和非缓存输入。缺失值在 CSV 中留空，在 JSON 中记为 null。实测零值保留。</p>
+    <div class="update-actions">
+      <button id="export-csv" class="control primary-action">导出 CSV</button>
+      <button id="export-json" class="control">导出 JSON</button>
+    </div>
+    <p class="minor" id="library-saved">文件保存在 %LOCALAPPDATA%\AIUsageTracker\exports</p>
+    <button id="export-open" class="back" hidden>打开导出目录</button>
+  </section>
+  <p id="library-result" role="status" hidden></p>
+  <p id="library-error" role="alert" class="update-error" hidden></p>
+</dialog>
 <dialog class="update-dialog" id="update-dialog" aria-labelledby="update-title">
   <header class="section-head">
     <h2 id="update-title">软件更新</h2>
@@ -228,6 +577,7 @@ button.pie-key:hover {background:var(--wash)}
     <dt>上次检查</dt><dd><time id="update-checked">—</time></dd>
     <dt id="update-success-label" hidden>上次成功检查</dt><dd id="update-success" hidden><time id="update-success-time"></time></dd>
     <dt id="update-retry-label" hidden>最早可重试</dt><dd id="update-retry" hidden><time id="update-retry-time"></time></dd>
+    <dt id="update-next-label" hidden>预计自动检查</dt><dd id="update-next" hidden><time id="update-next-time"></time></dd>
   </dl>
   <p class="minor" id="update-status" role="status" aria-live="polite" tabindex="-1"></p>
   <p class="notice update-error" id="update-error" role="alert" hidden></p>
@@ -251,6 +601,43 @@ button.pie-key:hover {background:var(--wash)}
       <button class="control" id="update-cancel" type="button">取消</button>
     </div>
   </section>
+</dialog>
+<dialog class="update-dialog" id="sync-dialog" aria-labelledby="sync-title">
+  <header class="section-head">
+    <h2 id="sync-title">用量同步</h2>
+    <form method="dialog"><button class="control" aria-label="关闭用量同步">关闭</button></form>
+  </header>
+  <p id="sync-state" role="status">读取同步状态…</p>
+  <p id="sync-received" class="minor" hidden></p>
+  <p id="sync-retry" class="minor" hidden></p>
+  <details id="sync-issues" class="sync-issues" hidden>
+    <summary id="sync-issue-count"></summary>
+    <p class="minor">对比本机与这台设备的云端记录。差额为本机减云端，单位为 Token。</p>
+    <ul id="sync-issue-list" aria-label="待核对用量"></ul>
+    <button type="button" id="sync-show-all" aria-expanded="false" aria-controls="sync-issue-list" class="more" hidden>查看全部</button>
+    <p id="sync-conflict-note" class="minor" hidden>冲突日已暂停上传。来源、模型和用量明细与云端完全一致后自动恢复。</p>
+  </details>
+  <div id="sync-preview" class="update-confirmation" hidden>
+    <p id="sync-dates"></p>
+    <p class="minor">上传设备、日期、来源、模型和 Token 汇总。每台设备请使用独立采集的历史。</p>
+    <label class="sync-label">设备名称<input id="sync-label" class="control" maxlength="64" autocomplete="off"></label>
+  </div>
+  <form id="sync-name-form" hidden>
+    <label for="sync-name">本机名称</label><span id="sync-name-pending" role="status" hidden></span>
+    <div class="line">
+      <input id="sync-name" class="control" autocomplete="off" required>
+      <button class="control" id="sync-rename" type="submit" disabled>保存名称</button>
+    </div>
+    <p class="notice" id="sync-name-error" role="status" hidden></p>
+  </form>
+  <ul id="sync-devices" class="sync-devices" aria-label="同步设备" hidden></ul>
+  <div class="update-actions">
+    <button class="control primary-action" type="button" id="sync-login" hidden>使用 GitHub 登录</button>
+    <button class="control primary-action" type="button" id="sync-enable" hidden>确认开启同步</button>
+    <button class="control" type="button" id="sync-now" hidden>立即同步</button>
+    <button class="control" type="button" id="sync-logout" hidden>退出同步</button>
+  </div>
+  <p id="sync-error" class="update-error" role="status" hidden></p>
 </dialog>
 <script src="/usage_charts.js"></script>
 <script src="/update_ui.js" defer></script>
@@ -295,9 +682,17 @@ const isoDay = /^\d{4}-\d{2}-\d{2}$/;
 const state = {days:[], today:'', updated:'', historyUpdatedAt:null, historyStart:null, codexCheck:null, hasUsage:false,
   windowControls:null, quota:null, quotaOpen:false,
   calendarMode:'rolling', calendarAnchor:'', calendarData:null, calendarFailure:'', chartType:'bar',
-  range:1, source:'', sourceName:'', day:'', tab:'sources', allRows:false, expanded:'', chartFocus:''};
+  range:1, source:'', sourceName:'', day:'', tab:'sources', allRows:false, expanded:'', chartFocus:'',
+  heatDays:90, model:''};
 let loading = false;
 let calendarRequest = null;
+let usageRequest = null;
+let usageScope = 'local';
+let syncStatus = null;
+let syncAction = false;
+let nameSession = null;
+let syncRequest = null;
+let syncTimer = 0;
 const amount = rows => rows.reduce((sum, row) => sum + row.tokens, 0);
 function normalize(data, range) {
   if (!data || !isoDay.test(data.today) || !Array.isArray(data.days))
@@ -326,12 +721,16 @@ function normalize(data, range) {
     today:data.today, updated:String(data.updated || ''), days,
     historyStart:typeof data.history_start === 'string' && isoDay.test(data.history_start) ? data.history_start :
       (days.find(day=>day.has_records)?.date || null),
-    historyUpdatedAt:data.history_updated_at ?? null, codexCheck:data.codex_check ?? null
+    historyUpdatedAt:data.history_updated_at ?? null, codexCheck:data.codex_check ?? null,
+    collector:data.collector ?? null
   };
 }
-const selectedRows = day => state.source ? day.rows.filter(r => r.source_id === state.source) : day.rows;
-const hasSelectedRecords = day => state.source ? selectedRows(day).length > 0 : day.has_records;
+const heatMode = () => state.chartType === 'heat';
+const selectedRows = day => day.rows.filter(r =>
+  (!state.source || r.source_id === state.source) && (!state.model || r.model === state.model));
+const hasSelectedRecords = day => selectedRows(day).length > 0;
 function calendarPeriod() {
+  if (heatMode() && state.today) return UsageCharts.activityRange(state.today,state.heatDays);
   return state.calendarMode === 'rolling' || !state.today ? null :
     period(state.calendarMode,state.calendarAnchor || state.today,state.today);
 }
@@ -339,9 +738,13 @@ const calendarKey = range => range ? range.start+'/'+range.end : '';
 function loadedCalendar() {
   return state.calendarData?.key === calendarKey(calendarPeriod()) ? state.calendarData : null;
 }
+function waitingForCloudPeriod() {
+  return usageScope !== 'local' && calendarPeriod() && !loadedCalendar() &&
+    ['offline','attention'].includes(syncStatus?.phase);
+}
 const periodDays = () => calendarPeriod() ? (loadedCalendar()?.days || []) : state.days.slice(-state.range);
 const trendDays = () => calendarPeriod() ? periodDays() : state.days.slice(-(state.range === 1 ? 14 : state.range));
-const trendBuckets = () => buckets(state.calendarMode,trendDays());
+const trendBuckets = () => buckets(heatMode() ? 'day' : state.calendarMode,trendDays());
 const activeBucket = () => state.day && trendBuckets().find(bucket=>bucket.id === state.day);
 const periodLabel = () => calendarPeriod()?.label || (state.range === 1 ? '今日' : '近 '+state.range+' 天');
 function focusAnchor() {
@@ -367,6 +770,81 @@ function preserveView(update) {
   const scroller = byId('content'), top = scroller.scrollTop, anchor = focusAnchor();
   update(); restoreFocus(anchor); scroller.scrollTop = top;
 }
+byId('collector-toggle').addEventListener('click',()=>{
+  const panel = byId('collector-panel');
+  panel.hidden = !panel.hidden;
+  byId('collector-toggle').setAttribute('aria-expanded',String(!panel.hidden));
+});
+function fillCollector() {
+  const local = usageScope === 'local', collector = local && state.collector;
+  const toggle = byId('collector-toggle'), panel = byId('collector-panel');
+  toggle.hidden = !collector;
+  if (!collector) {
+    panel.hidden = true;
+    toggle.setAttribute('aria-expanded','false');
+    byId('collector-rows').replaceChildren();
+    for (const name of ['history','feed','today','range','hint']) byId('collector-'+name).textContent = '';
+    return;
+  }
+  const feed = collector.feed || {}, check = state.codexCheck || {}, closed = check.completed;
+  const failures = {
+    missing:'未找到历史文件，请检查采集器是否已启动以及历史路径是否正确。',
+    unreadable:'历史文件暂不可读，请检查文件权限后刷新。',
+    invalid:'历史记录格式异常，请检查采集器输出后刷新。',
+    disconnected:'面板暂时无法确认最新采集状态。'
+  };
+  const failure = failures[collector.state];
+  const minutes = Math.floor(collector.age_seconds/60);
+  const elapsed = minutes < 1 ? '刚刚更新' : minutes < 60 ? minutes+' 分钟前更新' :
+    Math.floor(minutes/60)+' 小时 '+minutes%60+' 分钟前更新';
+  const history = {recent:elapsed,quiet:elapsed,clock:'采集时间晚于系统时间',undated:'历史未记录采集时间'};
+  byId('collector-history').textContent = failure || history[collector.state] || '时间未知';
+  const feedLabel = {
+    consumed:'已读到文件末尾',pending:'还有 '+showNumber(feed.pending_bytes)+' 字节待读',
+    rebuilding:'文件已缩短，等待读取位置重置',missing:'未找到已登记的文件',
+    unreadable:'暂时无法读取文件状态'
+  };
+  const feedTime = timeLabel(feed.updated_at);
+  byId('collector-feed').textContent = failure ? '暂不可核验' :
+    (feedLabel[feed.state] || '无可核对的读取位置')+(feedTime ? ' · 更新于 '+feedTime : '');
+  const unavailable = {
+    disabled:'未启用。配置 ccusage 和采集时区后可核对。', incomplete:'对账配置不完整，请检查 ccusage 路径和时区。',
+    history:'本机历史暂不可读', command:'无法执行 ccusage，请检查路径和版本。',
+    timeout:'离线报告生成超时，将在下一轮重试。',report:'离线报告未通过完整性检查。'
+  };
+  const delta = check.delta;
+  const detail = Number.isSafeInteger(delta) && delta !== 0
+    ? '离线比采集'+(delta>0?'多 ':'少 ')+showNumber(Math.abs(delta))+' Token' : '';
+  const today = {
+    current:'逐模型用量一致', pending:detail ? detail+'，等待复核' : '等待首次核对',
+    advancing:'前次已追平，新用量待采集'+(detail ? '。'+detail : ''),
+    different:detail || '总量相同，模型明细不同', lagging:detail || '采集落后于离线汇总'
+  };
+  byId('collector-today').textContent = failure ? '暂不可核验' :
+    today[check.state] || unavailable[check.reason] || '暂不可核验';
+  const differences = Array.isArray(closed?.differences) ? closed.differences : [];
+  byId('collector-range-label').hidden = byId('collector-range').hidden = !closed;
+  byId('collector-range').textContent = closed ? closed.first.slice(5)+' 至 '+closed.last.slice(5)+' · '+
+    (closed.recorded ? '有记录的日期中 '+closed.matched+'/'+closed.recorded+' 天一致' : '无可对比记录') : '';
+  byId('collector-differences').hidden = !differences.length;
+  const format = value=>Number.isSafeInteger(value) ? showNumber(value) : '—';
+  byId('collector-rows').replaceChildren(...differences.map(row=>{
+    const tr = element('tr'), a = row.history_tokens, b = row.report_tokens;
+    const diff = !Number.isSafeInteger(a) || !Number.isSafeInteger(b) ? '缺记录' :
+      a === b ? '模型不同' : (b>a?'+':'')+showNumber(b-a);
+    for (const value of [row.date,format(a),format(b),diff]) tr.append(element('td','',value));
+    return tr;
+  }));
+  const hints = [];
+  if (!failure && check.state === 'lagging') hints.push(feed.state === 'pending'
+    ? 'Codex 文件尚未读完。若刷新后差额仍在，请检查采集器。' : '请检查 Codex 同步程序和采集时区。');
+  else if (!failure && collector.state === 'quiet') hints.push('空闲时历史可能不变。有新用量但记录未更新时，请检查采集器。');
+  if (differences.length) hints.push('差额为离线减采集，单位 Token。横线表示缺记录。');
+  status('collector-hint',hints.join(' '));
+  const attention = failure || collector.state === 'clock' || differences.length ||
+    ['missing','unreadable','rebuilding'].includes(feed.state) || ['lagging','different'].includes(check.state);
+  toggle.textContent = attention ? '采集诊断 · 待核对' : '采集诊断';
+}
 function fillMetrics() {
   const today = state.days.at(-1), recent = state.days.slice(-15);
   for (const [id,value] of [['kpi-today',amount(today.rows)],['kpi-all',recent.reduce((s,d)=>s+amount(d.rows),0)]]) {
@@ -378,20 +856,25 @@ function fillMetrics() {
   byId('stamp').textContent = state.updated ? '读取于 '+state.updated.slice(0,5) : '读取时间未知';
   byId('stamp').title = state.updated ? '面板读取于 '+state.today+' '+state.updated : '读取时间未知';
   const collected = timeLabel(state.historyUpdatedAt);
-  byId('history-stamp').textContent = collected ? '历史采集于 '+collected : '采集时间未知';
-  byId('history-stamp').title = collected ? '历史采集时间 '+state.historyUpdatedAt : '历史采集时间未知';
+  const cloudView = usageScope !== 'local';
+  const age = cloudView ? '近期用量同步' : '历史采集';
+  byId('history-stamp').textContent = collected ? age+'于 '+collected : age+'时间未知';
+  byId('history-stamp').title = collected ? age+'时间 '+state.historyUpdatedAt : age+'时间未知';
 
   const check = state.codexCheck;
   const checked = timeLabel(check?.checked_at);
   const discrepancy = Number.isSafeInteger(check?.delta) && check.delta > 0 ? check.delta : null;
   const results = {
-    current:'Codex 已核对', pending:'Codex 待再次核对', different:'Codex 用量与离线汇总不一致',
+    current:'今日 Codex 已核对', pending:'Codex 待再次核对', different:'Codex 用量与离线汇总不一致',
+    advancing:'Codex 采集中 · 前次已追平',
     lagging:'Codex 数据落后'+(discrepancy === null ? '' : ' · 少 '+showNumber(discrepancy)+' Token')
   };
-  const result = Object.hasOwn(results,check?.state) ? results[check.state] : 'Codex 暂不可核验';
+  const result = Object.hasOwn(results,check?.state) ? results[check.state] :
+    check?.reason === 'disabled' ? '' : 'Codex 暂不可核验';
   const checkNode = byId('codex-check');
-  status('codex-check', result+(checked ? ' · 核对 '+checked : ''));
+  status('codex-check', cloudView ? '按各设备记录的自然日合计' : result+(checked ? ' · 核对 '+checked : ''));
   checkNode.classList.toggle('attention',check?.state === 'lagging' || check?.state === 'different');
+  fillCollector();
 }
 function fillSourceOptions() {
   const sources = new Map();
@@ -406,12 +889,28 @@ function fillSourceOptions() {
   const options = [new Option('全部来源','')];
   for (const [id,name] of [...sources].sort((a,b)=>a[1].localeCompare(b[1]))) options.push(new Option(name,id));
   select.replaceChildren(...options); select.value = state.source;
+  const filter = byId('model-filter');
+  const models = new Set();
+  if (heatMode()) {
+    for (const day of periodDays()) {
+      for (const row of day.rows) if (!state.source || row.source_id === state.source) models.add(row.model);
+    }
+    if (state.model) models.add(state.model);
+  }
+  filter.replaceChildren(new Option('全部模型',''),...[...models].sort((a,b)=>a.localeCompare(b)).map(m=>new Option(m,m)));
+  filter.value = state.model;
+  filter.disabled = !models.size;
 }
 function updatePeriodControls() {
   const range = calendarPeriod(), key = calendarKey(range);
+  byId('period-controls').hidden = heatMode();
+  byId('heat-controls').hidden = !heatMode();
+  for (const button of document.querySelectorAll('[data-activity-days]')) {
+    button.setAttribute('aria-pressed',String(+button.dataset.activityDays === state.heatDays));
+  }
   byId('rolling-ranges').hidden = !!range;
   byId('calendar-nav').hidden = !range;
-  if (range) {
+  if (range && !heatMode()) {
     const unit = {week:'周',month:'月',year:'年'}[state.calendarMode];
     byId('calendar-label').textContent = range.label;
     const previous = byId('period-prev'), next = byId('period-next');
@@ -421,8 +920,10 @@ function updatePeriodControls() {
     next.disabled = shift(state.calendarMode,range.start,1) > state.today;
   }
   const failed = !!key && state.calendarFailure === key, available = !!loadedCalendar();
-  const message = failed ? (available ? '周期刷新失败，显示上次取得的数据。' : '暂时无法读取此周期的用量。') :
-    (range && !available ? '读取此周期的用量…' : '');
+  const rangeTime = usageScope !== 'local' && timeLabel(loadedCalendar()?.historyUpdatedAt);
+  const message = [waitingForCloudPeriod() ? '此区间尚无完整缓存，请在同步恢复后查看。' :
+    failed ? (available ? '周期刷新失败，显示上次取得的数据。' : '暂时无法读取此周期的用量。') :
+    (range && !available ? '读取此周期的用量…' : ''), rangeTime ? '此周期缓存于 '+rangeTime : ''].filter(Boolean).join(' ');
   byId('calendar-message').hidden = !message;
   status('calendar-status',message);
   byId('calendar-retry').hidden = !failed;
@@ -523,10 +1024,119 @@ function fillPie() {
   byId('chart-info').textContent = slices.length ? label+' · '+showNumber(amount(rows))+' Token' :
     shouldWait ? '' : rows.length ? '此范围用量为 0 Token，暂无占比。' : '此范围暂无用量记录。';
 }
+const heatMap = byId('heat-map');
+function clearHeat() {
+  byId('heat-view').hidden=true;
+  heatMap.replaceChildren();
+  for (const id of ['mean','count','high','high-day','change','baseline','comparison']) {
+    byId('heat-'+id).textContent='';
+    byId('heat-'+id).removeAttribute('title');
+  }
+  byId('heat-peak').disabled=true;
+  byId('heat-peak').removeAttribute('title');
+  delete byId('heat-peak').dataset.date;
+  byId('chart-info').textContent='';
+}
+function heatHint(button) {
+  const target = button || heatMap.querySelector('[aria-pressed=true]') || byId('heat-day-'+state.today);
+  byId('chart-info').textContent = target?.title || '';
+}
+function fillHeat() {
+  const days = periodDays();
+  const {values,recorded,average,peak,span,prior,recent,change} = UsageCharts.activity(days,state.source,state.model);
+  const bands = UsageCharts.heatBands(values);
+  const focusDate = values.some(item=>item.date === state.chartFocus) ? state.chartFocus : state.day || state.today;
+  byId('heat-count').textContent = recorded+' / '+days.length+' 天';
+  const mean = byId('heat-mean'), high = byId('heat-high'), peakButton = byId('heat-peak');
+  mean.textContent = average === null ? '—' : compact(average);
+  mean.title = average === null ? '当前筛选无记录' : '含今日，按有记录的日期计算 · '+showNumber(average)+' Token';
+  peakButton.disabled = !peak;
+  peakButton.dataset.date = peak?.date || '';
+  high.textContent = peak ? compact(peak.value) : '—';
+  peakButton.title = peak ? '查看 '+peak.date+' · '+showNumber(peak.value)+' Token' : '当前筛选无记录';
+  byId('heat-high-day').textContent = peak?.date || '暂无记录';
+  byId('heat-change-label').textContent = span+' 天日均环比';
+  byId('heat-change').textContent = change === null ? '—' :
+    change === 0 ? '0%' : (change > 0 ? '+' : '−')+percent(Math.abs(change),1);
+  const describe = entry=>entry.average === null ? '无记录' : compact(entry.average)+'（'+entry.recorded+' 天）';
+  byId('heat-baseline').textContent = change !== null ? '截至昨日' :
+    prior.average === 0 ? '上期为零' : '记录不足';
+  const comparison = byId('heat-comparison');
+  comparison.textContent = '截至昨日，近 '+span+' 天日均 '+describe(recent)+'，前 '+span+' 天日均 '+describe(prior)+'。';
+  comparison.title = '仅计有记录的日期，含实测为零的日期。括号内是有记录的天数。';
+  const fragment = document.createDocumentFragment();
+  heatMap.classList.toggle('annual',bands.length > 1);
+  for (const band of bands) {
+    const grid = element('div','heat-grid');
+    grid.style.setProperty('--weeks',band.width);
+    const firstMonth = band.cells.find(cell=>cell.date.endsWith('-01'));
+    const showPartial = !firstMonth || firstMonth.x >= (bands.length===1 ? 2 : 3);
+    for (const [y,label] of [[0,'一'],[2,'三'],[4,'五'],[6,'日']]) {
+      const marker = element('span','',label);
+      marker.style.gridArea = (y+2)+' / 1';
+      marker.setAttribute('aria-hidden','true');
+      grid.append(marker);
+    }
+    for (const cell of band.cells) {
+      if (cell.date.endsWith('-01') || cell === band.cells[0] && showPartial) {
+        const month = element('span','',Number(cell.date.slice(5,7))+'月');
+        month.style.gridArea = '1 / '+Math.min(cell.x+2,band.width)+' / auto / span 2';
+        month.setAttribute('aria-hidden','true');
+        grid.append(month);
+      }
+      const button = element('button','heat-cell');
+      button.id = 'heat-day-'+cell.date;
+      button.dataset.date = cell.date;
+      button.dataset.level = UsageCharts.heatLevel(cell.value,peak?.value);
+      button.style.gridArea = (cell.y+2)+' / '+(cell.x+2);
+      button.tabIndex = cell.date === focusDate ? 0 : -1;
+      button.setAttribute('aria-pressed',String(cell.date===state.day));
+      button.title = cell.date+' · '+(cell.value === null ? '暂无记录' : showNumber(cell.value)+' Token');
+      button.setAttribute('aria-label',button.title+'，查看当日明细');
+      grid.append(button);
+    }
+    fragment.append(grid);
+  }
+  heatMap.replaceChildren(fragment);
+  heatHint(state.day ? byId('heat-day-'+state.day) : byId('heat-day-'+state.today));
+}
+function selectHeatDate(date) {
+  if (!date || !byId('heat-day-'+date)) return;
+  navigate(()=>{state.day=date; state.chartFocus=date; clearExpansion();});
+}
+byId('heat-peak').addEventListener('click',e=>selectHeatDate(e.currentTarget.dataset.date));
+heatMap.addEventListener('click',e=>selectHeatDate(e.target.dataset.date));
+heatMap.addEventListener('pointerover',e=>{if (e.target.dataset.date) heatHint(e.target);});
+heatMap.addEventListener('pointerleave',()=>heatHint());
+heatMap.addEventListener('focusin',e=>{
+  if (!e.target.dataset.date) return;
+  const old = heatMap.querySelector('button[tabindex="0"]');
+  if (old) old.tabIndex=-1;
+  e.target.tabIndex=0;
+  state.chartFocus=e.target.dataset.date;
+  heatHint(e.target);
+});
+heatMap.addEventListener('focusout',e=>{if(!heatMap.contains(e.relatedTarget)) heatHint();});
+heatMap.addEventListener('keydown',e=>{
+  const offsets = {ArrowUp:-1,ArrowDown:1,ArrowLeft:-7,ArrowRight:7,Home:-365,End:365};
+  if (!Object.hasOwn(offsets,e.key)) return;
+  const cells=[...heatMap.querySelectorAll('button')], index=cells.indexOf(e.target);
+  if (index < 0) return;
+  e.preventDefault();
+  cells[Math.max(0,Math.min(cells.length-1,index+offsets[e.key]))].focus();
+});
 function fillChart() {
   updatePeriodControls();
   const pie = state.chartType === 'pie', range = calendarPeriod();
-  byId('chart-heading').textContent = pie ? '用量占比' : '用量趋势';
+  byId('chart-heading').textContent = heatMode() ? '用量热力图' : pie ? '用量占比' : '用量趋势';
+  byId('heat-view').hidden = !heatMode() || !loadedCalendar();
+  if (heatMode()) {
+    byId('trend-chart').hidden = byId('pie-chart').hidden = true;
+    byId('chart-period').textContent = range ? range.start+' 至 '+range.end : '';
+    if (loadedCalendar()) fillHeat();
+    else clearHeat();
+    return;
+  }
   byId('chart-period').textContent = range ? (state.calendarMode === 'year' && !pie ? '每月汇总' : '') :
     !pie && state.range === 1 ? '近 14 天' : periodLabel();
   byId('trend-chart').hidden = pie || (!!range && !loadedCalendar());
@@ -597,33 +1207,72 @@ function fillQuota() {
   toggle.textContent = state.quotaOpen ? '收起额度' : '查看全部 '+entries.length+' 项额度';
 }
 
-const emptyCacheUsage = () => ({rows:0, known:0, tokens:0, cached:0});
-function addCacheUsage(usage,row) {
-  usage.rows++;
-  usage.tokens += row.tokens;
-  if (Number.isSafeInteger(row.cached_input) && row.cached_input >= 0 && row.cached_input <= row.tokens) {
-    usage.known++;
-    usage.cached += row.cached_input;
+const partLabels = [
+  ['cached','缓存读取','#3e776e'],['fresh','非缓存输入','#b56845'],
+  ['unknownInput','输入（缓存未知）','#bd9554'],['output','输出','#526e91'],
+  ['unsplit','未拆分','#9b9286']
+];
+function renderParts(rows, target, bar=null) {
+  const split = UsageCharts.tokenComposition(rows);
+  target.replaceChildren();
+  if (bar) bar.replaceChildren();
+  if (!split) {
+    target.append(element('p','minor','数值超出精确统计范围，暂不展示拆分。'));
+    return '拆分不可用';
   }
+  const {parts,total,verifiedRows,splitRows,cacheShare} = split;
+  for (const [key,label,color] of partLabels) {
+    const value = parts[key];
+    if (!value && !(key === 'output' && splitRows || ['fresh','cached'].includes(key) && verifiedRows)) continue;
+    const line = element('div','token-part');
+    line.dataset.part = key;
+    line.style.setProperty('--shade',color);
+    line.append(element('span','',label),element('span','',showNumber(value)),
+      element('span','',total ? percent(value,total) : '—'));
+    target.append(line);
+    if (bar && value) {
+      const strip = element('i');
+      strip.style.setProperty('--shade',color);
+      strip.style.flexGrow = value;
+      bar.append(strip);
+    }
+  }
+  const notes = [];
+  if (cacheShare !== null) notes.push('各项占比按总量计算。已核对输入为 '+showNumber(parts.cached+parts.fresh)+' Token。');
+  if (parts.unknownInput) notes.push(usageScope === 'local'
+    ? '未核对的输入单列，不估算缓存。' : '云端记录不含缓存拆分。');
+  if (parts.unsplit) notes.push('输入和输出缺失或与总量不符的记录归入未拆分。');
+  if (!total) notes.push('有记录，用量为 0 Token。');
+  if (notes.length) target.append(element('p','token-note minor',notes.join('')));
+  if (cacheShare !== null) return '已核对输入中，缓存占 '+percent(parts.cached,parts.cached+parts.fresh);
+  if (!splitRows) return '暂无可靠拆分';
+  const input = parts.unknownInput+parts.cached+parts.fresh;
+  return (parts.unsplit?'已知部分 · ':'')+'输入 '+compact(input)+' · 输出 '+compact(parts.output);
+}
+function fillComposition(rows) {
+  const panel = byId('composition');
+  panel.hidden = !rows.length;
+  if (!rows.length) {
+    byId('composition-bar').replaceChildren();
+    byId('composition-values').replaceChildren();
+    byId('composition-summary').textContent = '';
+    return;
+  }
+  byId('composition-summary').textContent = renderParts(rows,byId('composition-values'),byId('composition-bar'));
 }
 function aggregate(rows) {
-  const models = new Map(), sources = new Map(), codex = emptyCacheUsage();
+  const models = new Map(), sources = new Map();
   for (const r of rows) {
     const sid = r.source_id, name = r.source_name || sid;
     const s = sources.get(sid) || {id:sid,name,tokens:0};
     s.tokens += r.tokens; sources.set(sid,s);
-    const model = models.get(r.model) || {name:r.model,tokens:0,sources:new Map(),input:0,output:0,
-      inputKnown:0,outputKnown:0,count:0,codex:emptyCacheUsage()};
-    model.count++; model.tokens += r.tokens;
-    if (sid === 'codex') { addCacheUsage(codex,r); addCacheUsage(model.codex,r); }
-    for (const field of ['input','output']) if (Number.isFinite(r[field])) {
-      model[field] += r[field]; model[field+'Known']++;
-    }
+    const model = models.get(r.model) || {name:r.model,tokens:0,sources:new Map(),rows:[]};
+    model.rows.push(r); model.tokens += r.tokens;
     const part = model.sources.get(sid) || {name,tokens:0};
     part.tokens += r.tokens; model.sources.set(sid,part); models.set(r.model,model);
   }
   const rank = (a,b)=>b.tokens-a.tokens || a.name.localeCompare(b.name);
-  return {sources:[...sources.values()].sort(rank),models:[...models.values()].sort(rank),codex};
+  return {sources:[...sources.values()].sort(rank),models:[...models.values()].sort(rank)};
 }
 function detailLine(parent,label,value) {
   const line = element('div','line');
@@ -633,15 +1282,9 @@ function modelDetail(model,total) {
   const detail = element('div','details');
   detailLine(detail,'精确用量',showNumber(model.tokens)+' Token');
   detailLine(detail,'占当前用量',percent(model.tokens,total));
-  for (const [field,label] of [['input','输入'],['output','输出']]) {
-    const known=model[field+'Known'];
-    if (known) detailLine(detail,label+(known<model.count?'（已知部分）':''),showNumber(model[field])+' Token');
-  }
-  const {rows,known,cached,tokens} = model.codex;
-  if (rows) {
-    detailLine(detail,'Codex 缓存读取',known === rows ? showNumber(cached)+' Token' : '无数据');
-    if (known === rows) detailLine(detail,'Codex 其余用量',showNumber(tokens-cached)+' Token');
-  }
+  const parts = element('div');
+  renderParts(model.rows,parts);
+  detail.append(parts);
   for(const s of [...model.sources.values()].sort((a,b)=>b.tokens-a.tokens)) {
     detailLine(detail,s.name,showNumber(s.tokens)+' · '+percent(s.tokens,model.tokens));
   }
@@ -654,15 +1297,12 @@ function scopedDays() {
 function fillDetails() {
   const ds = scopedDays(), rows = ds.flatMap(selectedRows), total = amount(rows);
   const grouped = aggregate(rows), groups = grouped[state.tab];
-  const name = byId('source-filter').selectedOptions[0]?.textContent || '全部来源';
+  const name = (byId('source-filter').selectedOptions[0]?.textContent || '全部来源')+
+    (state.model ? ' · '+state.model : '');
   const scope = activeBucket()?.label || periodLabel();
   byId('detail-scope').textContent = scope+' · '+name+(rows.length ? ' · '+compact(total)+' Token' : '');
   byId('detail-scope').title = scope+' · '+name+(rows.length ? ' · '+showNumber(total)+' Token' : '');
-  const codex = grouped.codex;
-  const cacheSummary = codex.known === codex.rows
-    ? '缓存读取 '+showNumber(codex.cached)+' Token · 其余 '+showNumber(codex.tokens-codex.cached)+' Token'
-    : '缓存读取无数据';
-  status('cache-scope',state.source === 'codex' && codex.rows ? cacheSummary : '');
+  fillComposition(rows);
   byId('day-back').hidden = !state.day; byId('source-back').hidden = !state.source;
   const box = byId('details-list');
   box.setAttribute('aria-labelledby','tab-'+state.tab);
@@ -684,7 +1324,7 @@ function fillDetails() {
   }
   if (!groups.length) {
     const range = calendarPeriod(), failed = state.calendarFailure === calendarKey(range);
-    const message = range && !loadedCalendar() ? (failed ? '此周期用量暂不可用。' : '读取中…') :
+    const message = range && !loadedCalendar() ? (failed || waitingForCloudPeriod() ? '此周期用量暂不可用。' : '读取中…') :
       state.source ? '所选来源在此期间暂无记录。' : '此期间暂无用量记录。';
     fragment.append(element('p','empty',message));
   }
@@ -705,16 +1345,22 @@ function clearExpansion() { state.expanded='';state.allRows=false; }
 function clearPeriodSelection() { state.day='';state.chartFocus='';clearExpansion(); }
 function chooseSource(source) {
   state.source=source;
+  state.model='';
   state.sourceName=[...byId('source-filter').options].find(option=>option.value === source)?.textContent || '';
   clearExpansion();
 }
 function chooseTab(tab) { navigate(()=>{state.tab=tab;clearExpansion();}); }
 function changePeriod(change) {
   if (!state.hasUsage) return;
+  const content = byId('content'), previousTop = content.scrollTop;
   if (calendarRequest) calendarRequest.abort.abort();
   calendarRequest = null;
   navigate(()=>{change(); state.calendarFailure=''; clearPeriodSelection();});
-  refreshCalendar();
+  const key = calendarKey(calendarPeriod()), clampedTop = content.scrollTop;
+  refreshCalendar().then(()=>{
+    if (previousTop > clampedTop && content.scrollTop === clampedTop && key && loadedCalendar()?.key === key)
+      content.scrollTop = previousTop;
+  });
 }
 byId('period-mode').addEventListener('change',e=>{
   const value = e.target.value;
@@ -737,8 +1383,22 @@ for(const button of document.querySelectorAll('[data-range]')) {
   }));
 }
 for(const button of document.querySelectorAll('[data-chart]')) {
-  button.addEventListener('click',()=>navigate(()=>{state.chartType=button.dataset.chart;}));
+  button.addEventListener('click',()=>{
+    const kind = button.dataset.chart;
+    if (kind === state.chartType) return;
+    if (kind === 'heat' || heatMode()) {
+      changePeriod(()=>{state.chartType=kind;state.model='';clearHeat();});
+    } else navigate(()=>{state.chartType=kind;});
+  });
 }
+for (const button of document.querySelectorAll('[data-activity-days]')) {
+  button.addEventListener('click',()=>changePeriod(()=>{state.heatDays=+button.dataset.activityDays;}));
+}
+byId('model-filter').addEventListener('change',e=>navigate(()=>{
+  state.model=e.target.value;
+  clearPeriodSelection();
+  if (state.model) state.tab='models';
+}));
 if ('ResizeObserver' in window) new ResizeObserver(drawLine).observe(byId('chart-plane'));
 for(const tab of ['sources','models']) {
   const btn=byId('tab-'+tab);
@@ -755,7 +1415,8 @@ byId('source-back').addEventListener('click',()=>{
   navigate(()=>chooseSource('')); byId('source-filter').focus({preventScroll:true});
 });
 byId('day-back').addEventListener('click',()=>{navigate(()=>{state.day='';clearExpansion();});
-  const target = calendarPeriod() ? byId('period-mode') : document.querySelector('[data-range="'+state.range+'"]');
+  const target = heatMode() ? byId('heat-'+state.heatDays) :
+    calendarPeriod() ? byId('period-mode') : document.querySelector('[data-range="'+state.range+'"]');
   target.focus({preventScroll:true});
 });
 const chart=byId('spark');
@@ -811,6 +1472,677 @@ async function readJSON(url,onUnavailable,abort=new AbortController()) {
     return await response.json();
   } finally {clearTimeout(timeout);}
 }
+function usageUrl(params = new URLSearchParams()) {
+  if (usageScope !== 'local') params.set('device', usageScope);
+  const query = params.toString();
+  return (usageScope === 'local' ? '/analytics.json' : '/sync/analytics') + (query ? '?' + query : '');
+}
+
+function checkPendingSync() {
+  // A switch from the local view can leave the 30-second idle timer running.
+  if (usageScope === 'local' || syncRequest) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(refreshSync,500);
+}
+
+function chooseDevice(scope, reset=false) {
+  if (!reset && usageScope === scope) return;
+  usageScope = scope;
+  if (usageRequest) usageRequest.abort();
+  if (calendarRequest) calendarRequest.abort.abort();
+  calendarRequest = null;
+  preserveView(()=>{
+    clearPeriodSelection();
+    Object.assign(state,{days:[],calendarData:null,calendarFailure:'',hasUsage:false,source:'',sourceName:'',
+      today:'',updated:'',historyStart:null,historyUpdatedAt:null,codexCheck:null,collector:null,model:''});
+    clearHeat();
+    fillCollector();
+    status('library-notice','');
+    for (const id of ['kpi-today','kpi-all']) {
+      byId(id).textContent='—';
+      byId(id).title='';
+    }
+    for (const id of ['today-date','kpi-period']) byId(id).textContent='';
+    byId('stamp').textContent='读取中';
+    byId('history-stamp').textContent=scope === 'local' ? '采集时间未知' : '同步时间未知';
+    status('codex-check',scope === 'local' ? 'Codex 暂不可核验' : '按各设备记录的自然日合计');
+    fillSourceOptions();
+    byId('trend-chart').hidden=true;
+    byId('pie-chart').hidden=true;
+    byId('chart-info').textContent='';
+    byId('detail-scope').textContent='';
+    fillComposition([]);
+    byId('more').hidden=true;
+    byId('details-list').replaceChildren(element('p','empty','正在读取所选设备的用量…'));
+  });
+  checkPendingSync();
+  return refreshUsage();
+}
+
+async function panelRequest(path, body, headers={}, timeout=15000) {
+  const options = {cache:'no-store',mode:'same-origin',credentials:'omit',signal:AbortSignal.timeout(timeout)};
+  if (body) Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json',...headers},
+    body:JSON.stringify(body)});
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) {
+    const error = new Error();
+    error.userMessage = data.error;
+    throw error;
+  }
+  return data;
+}
+
+function localPanel(entry, dialog, prefix) {
+  const fieldset = byId(prefix+'-fields');
+  const clear = ()=>{status(prefix+'-error','');status(prefix+'-result','');};
+  const run = async work=>{
+    if (fieldset.disabled) return;
+    entry.disabled=fieldset.disabled=true;
+    clear();
+    try {await work();}
+    catch(error){status(prefix+'-error',error.userMessage || '操作未完成，请重新打开窗口确认。');}
+    finally {entry.disabled=fieldset.disabled=false;}
+  };
+  dialog.addEventListener('close',()=>entry.setAttribute('aria-expanded','false'));
+  const open = work=>{
+    entry.setAttribute('aria-expanded','true');
+    dialog.showModal();
+    run(work);
+  };
+  return {clear, run, open};
+}
+
+(() => {
+  const el = name=>byId('prefs-'+name);
+  const entry = byId('settings-entry');
+  const panel = localPanel(entry,byId('settings-dialog'),'prefs');
+  let prefs, updates, choices;
+  const post = (action,body)=>panelRequest('/settings/'+action,body,{'X-Settings-Token':prefs.token},
+    action==='select' ? 180000 : 15000);
+  function tab(auto) {
+    el('source').hidden=auto;
+    el('auto').hidden=!auto;
+    el('source-tab').setAttribute('aria-pressed',String(!auto));
+    el('auto-tab').setAttribute('aria-pressed',String(auto));
+    panel.clear();
+  }
+  function updateSave() {
+    const changed=choices.history!=='current' || choices.tool!=='current' ||
+      el('check').checked!==prefs.config.enabled || el('zone').value.trim()!==prefs.config.timezone;
+    el('apply').disabled=!changed;
+    el('auto-tab').disabled=choices.history!=='current';
+    status('prefs-warning',choices.history!=='current'?
+      '切换会载入此文件独立的备份和报告。如已登录，请先退出同步。':prefs.warning || '');
+  }
+  function fill(config,mode) {
+    choices={history:mode, tool:mode};
+    el('history-path').textContent=config.history;
+    el('history-info').textContent=prefs.pinned ? '由启动环境指定，切换来源前请先移除该路径配置。' :
+      '可选择兼容的本机历史 JSON。仅切换面板读取来源。';
+    el('history-tools').hidden=prefs.pinned;
+    el('tool-path').textContent=config.tool || '尚未选择程序';
+    el('check').checked=config.enabled;
+    el('zone').value=config.timezone;
+    el('zones').replaceChildren(...prefs.zones.map(zone=>new Option(zone,zone)));
+    for(const [field,key] of [['backup','auto'],['week','week'],['month','month']]){
+      el(field).checked=!!prefs.automation?.[key];
+      el(field).disabled=!prefs.automation;
+    }
+    el('update-row').hidden=!updates?.enabled;
+    el('update').checked=!!updates?.autoCheck;
+    updateSave();
+  }
+  entry.addEventListener('click',()=>panel.open(async()=>{
+    tab(false);
+    el('source').hidden=true;
+    el('source-tab').disabled=el('auto-tab').disabled=true;
+    status('prefs-warning','');
+    [prefs,updates]=await Promise.all([panelRequest('/settings/status'),
+      panelRequest('/updates/status').catch(()=>null)]);
+    fill(prefs.config,'current');
+    el('source-tab').disabled=el('source').hidden=false;
+  }));
+  el('source-tab').addEventListener('click',()=>tab(false));
+  el('auto-tab').addEventListener('click',()=>tab(true));
+  el('check').addEventListener('change',updateSave);
+  el('zone').addEventListener('input',updateSave);
+  el('reset').addEventListener('click',()=>{panel.clear();fill(prefs.defaults,'default');});
+  el('default-history').addEventListener('click',()=>{
+    choices.history='default';
+    el('history-path').textContent=prefs.defaults.history;
+    el('history-info').textContent='保存后使用默认来源。';
+    updateSave();
+  });
+  function select(field,detect=false) {
+    panel.run(async()=>{
+      const picked=await post(detect?'detect':'select',detect?{}:{field});
+      if (picked.cancelled) return;
+      choices[field]=picked.choice;
+      el(field+'-path').textContent=picked.path;
+      if (field==='history') {
+        const {first,last,days,rows}=picked.summary;
+        el('history-info').textContent=days ? first+' 至 '+last+' · '+days+' 天 · '+showNumber(rows)+' 条' : '此文件尚无记录。';
+      }
+      updateSave();
+      status('prefs-result',field==='tool' ? '已找到程序。请核对路径，勾选离线核对并保存。' : '文件已验证，保存后生效。');
+    });
+  }
+  el('pick-history').addEventListener('click',()=>select('history'));
+  el('pick-tool').addEventListener('click',()=>select('tool'));
+  el('detect').addEventListener('click',()=>select('tool',true));
+  el('apply').addEventListener('click',()=>panel.run(async()=>{
+    prefs=await post('apply',{...choices,enabled:el('check').checked,timezone:el('zone').value.trim()});
+    fill(prefs.config,'current');
+    await chooseDevice('local',true);
+    await refreshSync();
+    status('prefs-result','设置已应用。'+(prefs.config.enabled?'首次离线核对在后台进行。':''));
+  }));
+  for (const [field,key] of [['backup','auto'],['week','week'],['month','month'],['update','autoCheck']]){
+    el(field).addEventListener('change',event=>{
+      const value=event.target.checked;
+      panel.run(async()=>{
+        try {
+          if (field==='update') {
+            await panelRequest('/updates/settings',{autoCheck:value},{'X-Update-Token':updates.token});
+            updates.autoCheck=value;
+          } else prefs.automation=await post('automation',{[key]:value});
+          status('prefs-result','自动任务设置已保存。');
+        } catch(error){el(field).checked=!value;throw error;}
+      });
+    });
+  }
+})();
+
+(() => {
+  const el=name=>byId('report-'+name);
+  const panel=localPanel(el('entry'),el('dialog'),'report');
+  let kind='week', token='', current=null;
+  const post=(action,body)=>panelRequest('/library/'+action,body,{'X-Library-Token':token});
+  const fmt=new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'short'});
+  function ranking(id, rows, total) {
+    const list=el(id);
+    el(id+'-count').textContent=rows.length+' 项'+(rows.length>4?' · 可滚动查看':'');
+    list.replaceChildren(...rows.map(row=>{
+      const line=element('div','report-rank');
+      const track=element('div','report-track'), bar=element('i');
+      bar.style.width=(total ? row.tokens/total*100 : 0)+'%';
+      track.append(bar);
+      line.append(element('span','',row.name),element('span','',showNumber(row.tokens)),
+        element('span','',total ? percent(row.tokens,total) : '—'),track);
+      return line;
+    }));
+    list.scrollTop=0;
+  }
+  function render(data) {
+    const r=current=data.report;
+    el('week').setAttribute('aria-pressed',String(kind==='week'));
+    el('month').setAttribute('aria-pressed',String(kind==='month'));
+    const choices=data.dates.map(day=>{
+      const start=new Date(day+'T00:00:00Z');
+      start.setUTCDate(start.getUTCDate()+6);
+      const text=kind==='month' ? day.slice(0,7) : day+' 至 '+start.toISOString().slice(5,10);
+      return new Option(text,day);
+    });
+    el('period').replaceChildren(...choices);
+    el('period').hidden=el('content').hidden=el('export').hidden=!r;
+    el('refresh').textContent=r?'重新生成':'生成报告';
+    el('mode').textContent=(data.enabled?'自动生成已开启':'自动生成已关闭')+' · 仅统计本机已结束的自然周期';
+    status('report-empty',r?'':'暂无已生成的报告。可手动汇总最近 12 个已结束周期中有记录的日期。');
+    status('report-error',data.problem || '');
+    if (!r) return;
+    el('period').value=r.first;
+    el('tokens').textContent=showNumber(r.tokens)+' Token';
+    el('coverage').textContent=r.recorded+' / '+r.days+' 天有记录';
+    el('mean').textContent=compact(r.average);
+    el('mean').title=showNumber(r.average)+' Token';
+    el('peak').textContent=compact(r.peak.tokens);
+    el('peak').title=r.peak.date+' · '+showNumber(r.peak.tokens)+' Token';
+    el('change').textContent=r.change===null ? '—' :
+      (r.change>0?'+':r.change<0?'−':'')+percent(Math.abs(r.change),1);
+    const prior=r.priorDays ? '上期日均 '+compact(r.priorAverage)+'（'+r.priorDays+' 天有记录）' : '上期无记录';
+    const share=r.tokens ? '，占本期 '+percent(r.peak.tokens,r.tokens) : '';
+    el('summary').textContent='峰值出现在 '+r.peak.date+share+'。'+prior+'。缺失日期不计入日均。';
+    ranking('models',r.models,r.tokens);
+    ranking('sources',r.sources,r.tokens);
+    const coverage=r.rowCount ? '覆盖 '+r.verifiedRows+' / '+r.rowCount+' 条记录。' : '';
+    el('cache').textContent=r.cacheShare===null?'暂无可核对缓存占比的输入记录。':
+      '缓存读取 '+showNumber(r.cached)+' Token，占已核对输入的 '+percent(r.cached,r.verifiedInput)+'。'+coverage;
+    el('cache').title=r.verifiedInput ? '已核对输入 '+showNumber(r.verifiedInput)+' Token' : '';
+    el('rule').textContent=r.median===null ? '正用量日期不足 3 天，暂不判断。' :
+      '正用量日中位数 '+showNumber(r.median)+' Token。达到两倍或不超过一半时标记。'+
+      (r.anomalies.length?'共 '+r.anomalies.length+' 天。':'本期无明显波动。');
+    el('anomalies').replaceChildren(...r.anomalies.map(item=>{
+      const row=element('div','line');
+      row.append(element('span','',item.date),element('span','',showNumber(item.tokens)+' Token'),
+        element('span',item.high?'high':'low',item.high?'偏高':'偏低'));
+      return row;
+    }));
+    el('anomalies').scrollTop=0;
+    el('time').textContent='生成于 '+fmt.format(new Date(r.generated));
+  }
+  async function read(next, first=null, generate=false) {
+    const data=await post(generate?'generate':'reports',{kind:next,first});
+    kind=next;
+    render(data);
+  }
+  el('entry').addEventListener('click',()=>panel.open(async()=>{
+    current=null;
+    el('period').hidden=el('content').hidden=el('export').hidden=el('open').hidden=true;
+    token=(await panelRequest('/library/status')).token;
+    await read(kind);
+  }));
+  for(const name of ['week','month']) el(name).addEventListener('click',()=>panel.run(()=>read(name)));
+  el('period').addEventListener('change',()=>panel.run(async()=>{
+    try {await read(kind,el('period').value);}
+    catch(error){el('period').value=current?.first || '';throw error;}
+  }));
+  el('refresh').addEventListener('click',()=>panel.run(async()=>{
+    await read(kind,null,true);
+    if (current) status('report-result','已核对最近 12 个周期，显示最近一期。');
+  }));
+  el('export').addEventListener('click',()=>panel.run(async()=>{
+    const result=await post('report-export',{kind,first:current.first});
+    status('report-result','已保存 '+result.name);
+    el('open').hidden=false;
+  }));
+  el('open').addEventListener('click',()=>panel.run(()=>post('open',{})));
+})();
+
+// The library is local-only. It never reads the sync session or writes to the collector.
+(() => {
+  const dialog = byId('library-dialog'), entry = byId('library-entry');
+  const list = byId('library-list'), scope = byId('export-scope');
+  const formatter = new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'medium',hour12:false});
+  let saved=null, pending=null, busy=false, selected=null;
+  function dateText(value) {
+    const date = Date.parse(value);
+    return Number.isFinite(date) ? formatter.format(date) : '时间未知';
+  }
+  function summary(item) {
+    return item.days+' 天 · '+showNumber(item.rows)+' 条 · '+showNumber(item.tokens)+' Token';
+  }
+  function currentSelection() {
+    if (usageScope !== 'local' || !state.hasUsage) return null;
+    const days = scopedDays();
+    if (!days.length) return null;
+    return {start:days[0].date,end:days.at(-1).date,source:state.source,
+      model:state.model || (state.tab==='models' && state.expanded) || ''};
+  }
+  function describeExport() {
+    let text='本机全部日期、来源和模型，包含已补齐的记录。';
+    if (scope.value==='current' && selected) {
+      const dates=selected.start===selected.end ? selected.start : selected.start+' 至 '+selected.end;
+      text=[dates,selected.source || '全部来源',selected.model || '全部模型'].join(' · ');
+    } else if (scope.value && scope.value!=='all') {
+      const item=saved.backups.find(b=>b.id===Number(scope.value));
+      if (item) text=item.first+' 至 '+item.last+' · '+summary(item);
+    }
+    byId('export-description').textContent=text;
+  }
+  function clearConfirm() {
+    pending=null;
+    byId('library-confirm').hidden=true;
+    for (const name of ['title','stats','days','explain']) byId('library-confirm-'+name).textContent='';
+    for(const row of list.children) row.removeAttribute('aria-pressed');
+  }
+  function tab(exporting) {
+    clearConfirm();
+    status('library-error','');
+    status('library-result','');
+    byId('library-backups').hidden=exporting;
+    byId('library-export').hidden=!exporting;
+    byId('library-backups-tab').setAttribute('aria-pressed',String(!exporting));
+    byId('library-export-tab').setAttribute('aria-pressed',String(exporting));
+    if (exporting) describeExport();
+  }
+  async function request(action, payload) {
+    const options={cache:'no-store',mode:'same-origin',credentials:'omit',signal:AbortSignal.timeout(15000)};
+    if (payload) Object.assign(options,{method:'POST',body:JSON.stringify(payload),
+      headers:{'Content-Type':'application/json','X-Library-Token':saved.token}});
+    const response=await fetch('/library/'+action,options);
+    const result=await response.json();
+    if (!response.ok) {
+      const failure=new Error();
+      failure.userMessage=result.error;
+      throw failure;
+    }
+    return result;
+  }
+  async function run(work) {
+    if (busy) return;
+    busy=entry.disabled=true;
+    dialog.setAttribute('aria-busy','true');
+    status('library-result','');
+    status('library-error','');
+    function controls() {
+      for (const el of dialog.querySelectorAll('button:not(#library-close),input,select')) {
+        el.disabled=busy || el.hasAttribute('data-invalid') || (!saved && el.id!=='library-reload');
+      }
+    }
+    controls();
+    try {
+      await work();
+    } catch (error) {
+      clearConfirm();
+      if (saved) byId('library-auto').checked=saved.auto;
+      status('library-error',error.userMessage || '操作结果未确认，请刷新列表或检查导出目录。');
+    } finally {
+      busy=entry.disabled=false;
+      dialog.removeAttribute('aria-busy');
+      controls();
+    }
+  }
+  async function reload() {
+    clearConfirm();
+    saved=await request('status');
+    selected=currentSelection();
+    byId('library-auto').checked=saved.auto;
+    byId('library-undo').hidden=!saved.lastRecovery;
+    byId('library-count').textContent='历史备份 · '+saved.backups.length+' 份';
+    status('library-problem',saved.problem || '');
+    const options=[new Option('本机全部历史','all')];
+    if (selected) options.push(new Option('当前本机筛选','current'));
+    const rows=[];
+    for (const item of saved.backups) {
+      const row=element('button','backup-row');
+      row.dataset.backup=String(item.id);
+      const head=element('span','line');
+      const name=(item.kind==='auto'?'自动':'手动')+' · '+dateText(item.created);
+      head.append(element('span','backup-time',name),element('span',item.valid?'inspect':'invalid',
+        item.valid?'预览 ›':'校验失败'));
+      row.append(head);
+      if (item.valid) {
+        const body=element('span','line minor');
+        body.append(element('span','',summary(item)),element('span','verified','校验通过'));
+        row.append(body);
+        options.push(new Option('备份 · '+name,String(item.id)));
+      } else row.setAttribute('data-invalid','');
+      rows.push(row);
+    }
+    list.replaceChildren(...rows);
+    if (!rows.length) list.append(element('p','minor','还没有备份。可点击「立即备份」保存本机用量。'));
+    scope.replaceChildren(...options);
+    describeExport();
+  }
+  function confirmBox(action, title, message, days, note, label) {
+    pending=action;
+    byId('library-confirm-title').textContent=title;
+    byId('library-confirm-stats').textContent=message;
+    status('library-confirm-days',days);
+    byId('library-confirm-explain').textContent=note;
+    byId('library-accept').hidden=!action;
+    byId('library-accept').textContent=label;
+    byId('library-confirm').hidden=false;
+    byId('library-confirm').scrollIntoView({block:'nearest'});
+  }
+  entry.addEventListener('click',()=>{
+    tab(false);
+    dialog.showModal();
+    entry.setAttribute('aria-expanded','true');
+    run(reload);
+  });
+  dialog.addEventListener('close',()=>{entry.setAttribute('aria-expanded','false');clearConfirm();});
+  byId('library-backups-tab').addEventListener('click',()=>tab(false));
+  byId('library-export-tab').addEventListener('click',()=>tab(true));
+  byId('library-reload').addEventListener('click',()=>run(reload));
+  byId('library-auto').addEventListener('change',event=>{
+    const auto=event.target.checked;
+    run(async()=>{
+      await request('settings',{auto});
+      saved.auto=auto;
+      status('library-result',auto ? '已开启自动备份。' : '自动备份已关闭，已有备份保留。');
+    });
+  });
+  byId('library-backup').addEventListener('click',()=>run(async()=>{
+    await request('backup',{});
+    await reload();
+    list.scrollTop=0;
+    status('library-result','已保存本机用量备份。');
+  }));
+  list.addEventListener('click',e=>{
+    const row=e.target.closest('button[data-backup]');
+    if (!row || row.disabled) return;
+    const id=Number(row.dataset.backup);
+    run(async()=>{
+      clearConfirm();
+      const info=await request('preview',{id});
+      row.setAttribute('aria-pressed','true');
+      const title=info.add.rows ? '将补齐 '+summary(info.add) : '没有缺失记录';
+      const dates=info.dates.length ? '涉及日期 '+info.dates.map(day=>day.replaceAll('-','‑')).join('、')+(info.add.days>info.dates.length?' 等':'') : '';
+      confirmBox(info.add.rows ? {action:'restore',body:{id,stamp:info.stamp}} : null,
+        title,'保留现有 '+showNumber(info.keep)+' 条记录，其中 '+showNumber(info.conflicts)+' 条与备份数值不同。',
+        dates,(info.damaged?'原历史不完整。':'')+'同一天、来源和模型已有记录时优先使用本机值。可撤销恢复。','确认补齐');
+    });
+  });
+  byId('library-cancel').addEventListener('click',clearConfirm);
+  byId('library-undo').addEventListener('click',()=>{
+    clearConfirm();
+    confirmBox({action:'undo',body:{id:saved.lastRecovery}},'撤销上次恢复？',
+      '仅移除上次补齐的面板记录。','','保留所有备份及采集器原始记录。','确认撤销');
+  });
+  byId('library-accept').addEventListener('click',()=>{
+    if (!pending) return;
+    const {action,body}=pending;
+    run(async()=>{
+      const result=await request(action,body);
+      clearConfirm();
+      if (usageScope==='local') await chooseDevice('local',true);
+      await reload();
+      status('library-result',action==='undo'?'已撤销上次恢复。':'已补齐 '+result.add.rows+' 条本机记录。');
+    });
+  });
+  scope.addEventListener('change',()=>{describeExport();status('library-result','');status('library-error','');});
+  for (const format of ['csv','json']) byId('export-'+format).addEventListener('click',()=>run(async()=>{
+    const selection=scope.value==='all'?{}:scope.value==='current'?selected:{backup:Number(scope.value)};
+    const info=await request('export',{format,selection});
+    byId('export-open').hidden=false;
+    status('library-result','已导出 '+summary(info)+'。文件名为 '+info.name);
+  }));
+  byId('export-open').addEventListener('click',()=>run(()=>request('open',{})));
+})();
+
+function checkDeviceName() {
+  const name = byId('sync-name').value;
+  byId('sync-name').disabled = syncAction;
+  const valid = name.trim() && [...name].length <= 64 && !/[\x00-\x1f\x7f-\x9f]/.test(name);
+  byId('sync-rename').disabled = syncAction || !syncStatus?.enabled || !valid || name.trim() === syncStatus.label;
+  status('sync-name-error',syncStatus?.enabled && !valid ? '请填写 1 至 64 个字符的名称，不能含控制字符。' : '');
+}
+
+function renderName(snapshot) {
+  const field = byId('sync-name');
+  byId('sync-name-form').hidden = !snapshot?.enabled;
+  if (!snapshot?.enabled || nameSession !== snapshot.token || field.value === field.defaultValue) {
+    field.value = snapshot?.enabled ? snapshot.label : '';
+  }
+  field.defaultValue = snapshot?.enabled ? snapshot.label : '';
+  nameSession = snapshot?.enabled ? snapshot.token : null;
+  status('sync-name-pending',snapshot?.enabled && snapshot.renamePending ? '待同步 · 联网后自动提交' : '');
+  checkDeviceName();
+}
+
+const issueReasons = {
+  conflict:'修订冲突', pending:'等待上传', invalid:'本机记录异常', missing:'本机记录缺失',
+  invalidDate:'日期格式异常', unreadable:'历史文件无法读取', oversize:'单日记录超限'
+};
+function renderIssues(snapshot) {
+  const box = byId('sync-issues'), list = byId('sync-issue-list'), more = byId('sync-show-all');
+  const issues = snapshot?.enabled && Array.isArray(snapshot.issues) ? snapshot.issues : [];
+  byId('sync-entry').classList.toggle('has-issues', !!snapshot?.enabled && snapshot.issueCount > 0);
+  box.hidden = !issues.length;
+  if (!issues.length) {
+    box.open = false;
+    list.replaceChildren();
+    more.setAttribute('aria-expanded','false');
+    byId('sync-issue-count').textContent = '';
+    return;
+  }
+  byId('sync-issue-count').textContent = '待核对用量 · '+issues.length+' 项';
+  byId('sync-conflict-note').hidden = !issues.some(issue=>issue.reason === 'conflict');
+  const all = more.getAttribute('aria-expanded') === 'true';
+  more.hidden = issues.length <= 3;
+  more.textContent = all ? '仅显示最近 3 项' : '查看全部 '+issues.length+' 项';
+  const rows = (all ? issues : issues.slice(0,3)).map(issue=>{
+    const item = element('li'), header = element('div','line'), values = element('dl');
+    header.append(element('strong','',issue.day || '本机历史'),element('span','',issueReasons[issue.reason] || '待核对'));
+    for (const [label,value] of [['本机',issue.localTokens],['云端',issue.cloudTokens],['差额',issue.delta]]) {
+      const group = element('div');
+      const number = Number.isFinite(value) ? (label === '差额' && value > 0 ? '+' : '')+showNumber(value) : '—';
+      group.append(element('dt','',label),element('dd','',number));
+      values.append(group);
+    }
+    item.append(header,values);
+    const received = timeLabel(issue.receivedAt);
+    if (issue.day) item.append(element('div','minor',received
+      ? (issue.cloudTokens == null ? '该日无云端记录 · 核对于 ' : '云端缓存于 ')+received
+      : '尚无该日缓存，等待联网核对'));
+    return item;
+  });
+  list.replaceChildren(...rows);
+}
+byId('sync-show-all').addEventListener('click',event=>{
+  const button = event.currentTarget;
+  button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+  renderIssues(syncStatus);
+});
+
+function renderSync() {
+  const snapshot = syncStatus;
+  renderName(snapshot);
+  renderIssues(snapshot);
+  byId('sync-entry').hidden = !snapshot?.configured;
+  if (!snapshot?.configured) {
+    byId('sync-scope').hidden = true;
+    chooseDevice('local');
+    return;
+  }
+  byId('sync-preview').hidden = !snapshot.signedIn || snapshot.enabled;
+  if (!snapshot.signedIn) {
+    byId('sync-label').value = '';
+    byId('sync-dates').textContent = '';
+  }
+  byId('sync-login').hidden = snapshot.signedIn;
+  byId('sync-enable').hidden = !snapshot.signedIn || snapshot.enabled;
+  byId('sync-now').hidden = !snapshot.enabled;
+  byId('sync-logout').hidden = !snapshot.signedIn && snapshot.phase !== 'signing-in';
+  for (const action of ['login','enable','now','logout']) {
+    byId('sync-'+action).disabled = syncAction || (action === 'now' &&
+      (snapshot.phase === 'syncing' || snapshot.retryAt * 1000 > Date.now()));
+  }
+  const preview = snapshot.preview;
+  if (preview) {
+    byId('sync-dates').textContent = preview.days
+      ? `${preview.first} 至 ${preview.last}，共 ${preview.days} 天用量。`
+      : '本机尚无可上传的记录。';
+    const field = byId('sync-label');
+    if (!field.value) field.value = snapshot.label;
+  }
+  const message = snapshot.phase === 'signing-in' ? '请在系统浏览器完成 GitHub 登录。'
+    : snapshot.phase === 'syncing' ? '正在同步用量…'
+    : snapshot.phase === 'offline' || snapshot.phase === 'attention'
+      ? (snapshot.receivedAt ? '同步中断，可查看已缓存的云端用量。' : '同步中断，尚无云端缓存。')
+    : snapshot.enabled ? '用量同步已开启。'
+    : snapshot.signedIn ? '已登录。请确认本机用量的上传范围。' : '同步已关闭。';
+  byId('sync-state').textContent = message;
+  const received = snapshot.enabled && timeLabel(snapshot.receivedAt);
+  status('sync-received', snapshot.enabled ? (received ? '最近成功拉取于 '+received : '尚未成功拉取用量。') : '');
+  const retry = snapshot.retryAt * 1000;
+  status('sync-retry', snapshot.enabled && retry > Date.now()
+    ? '最早可重试时间 '+new Date(retry).toLocaleString('zh-CN',{hour12:false}) : '');
+  status('sync-error',snapshot.error || '');
+  const devices = Array.isArray(snapshot.devices) ? snapshot.devices : [];
+  const list = byId('sync-devices');
+  list.replaceChildren(...devices.map(device => element('li','',device.label+(device.isLocal ? '（本机）' : '')+
+    (timeLabel(device.last_sync) ? ' · 上传于 '+timeLabel(device.last_sync) : ' · 尚未上传'))));
+  list.hidden = !devices.length;
+  const deviceSelect = byId('sync-device');
+  const options = [new Option('本机','local'), new Option('全部同步设备','all'),
+    ...devices.map(device => new Option(device.label,device.device_id))];
+  if (options.map(option=>option.value+option.text).join() !== [...deviceSelect.options].map(option=>option.value+option.text).join())
+    deviceSelect.replaceChildren(...options);
+  if ((!snapshot.enabled && usageScope !== 'local') || !options.some(option=>option.value === usageScope))
+    chooseDevice('local');
+  deviceSelect.value = usageScope;
+  byId('sync-scope').hidden = !snapshot.enabled;
+}
+
+async function refreshSync() {
+  if (demoMode) return;
+  clearTimeout(syncTimer);
+  if (syncRequest) syncRequest.abort();
+  const request = syncRequest = new AbortController();
+  try {
+    const previous = syncStatus;
+    const dialog = byId('sync-dialog');
+    const next = await readJSON('/sync/status'+(dialog.open ? '?preview=1' : ''),null,request);
+    if (syncRequest !== request) return;
+    syncStatus = next;
+    renderSync();
+    if (usageScope !== 'local' && previous?.receivedAt !== syncStatus.receivedAt) refreshUsage();
+    else if (usageScope !== 'local' && previous?.phase !== syncStatus.phase && calendarPeriod() && !loadedCalendar())
+      preserveView(()=>{fillChart();fillDetails();});
+  } catch {
+    if (syncRequest === request && byId('sync-dialog').open) status('sync-error','暂时无法读取同步状态。');
+  } finally {
+    if (syncRequest === request) syncRequest = null;
+    if (!syncRequest && syncStatus?.configured) {
+      const active = byId('sync-dialog').open || usageScope !== 'local';
+      const retryIn = syncStatus.retryAt * 1000 - Date.now();
+      const interval = active ? 3000 : 30000;
+      syncTimer = setTimeout(refreshSync, retryIn > 0 ? Math.min(interval,retryIn) : interval);
+    }
+  }
+}
+
+async function runSyncAction(action, body = {}) {
+  if (!syncStatus?.token || syncAction) return;
+  syncAction = true;
+  renderSync();
+  try {
+    const response = await fetch('/sync/'+action,{
+      method:'POST',cache:'no-store',signal:AbortSignal.timeout(6000),
+      headers:{'Content-Type':'application/json','X-Sync-Token':syncStatus.token},body:JSON.stringify(body),
+    });
+    if (!response.ok) throw Error('sync action rejected');
+    if (action === 'logout') {
+      syncStatus = {configured:true, signedIn:false, enabled:false};
+      renderSync();
+    }
+    if (action === 'rename') {
+      byId('sync-name').value = body.label;
+      byId('sync-name').defaultValue = body.label;
+    }
+    await refreshSync();
+  } catch {
+    status('sync-error','同步操作暂时失败，请稍后重试。');
+  } finally {
+    syncAction = false;
+    checkDeviceName();
+    for (const id of ['login','enable','now','logout']) {
+      byId('sync-'+id).disabled = id === 'now' && (syncStatus.phase === 'syncing' || syncStatus.retryAt * 1000 > Date.now());
+    }
+  }
+}
+
+byId('sync-entry').addEventListener('click',()=>{
+  byId('sync-dialog').showModal();
+  byId('sync-entry').setAttribute('aria-expanded','true');
+  refreshSync();
+});
+byId('sync-dialog').addEventListener('close',()=>byId('sync-entry').setAttribute('aria-expanded','false'));
+byId('sync-login').addEventListener('click',()=>runSyncAction('login'));
+byId('sync-enable').addEventListener('click',()=>runSyncAction('enable',{label:byId('sync-label').value}));
+byId('sync-name').addEventListener('input',checkDeviceName);
+byId('sync-name-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  if (!byId('sync-rename').disabled) runSyncAction('rename',{label:byId('sync-name').value.trim()});
+});
+byId('sync-now').addEventListener('click',()=>runSyncAction('now'));
+byId('sync-logout').addEventListener('click',()=>runSyncAction('logout'));
+byId('sync-device').addEventListener('change',event=>chooseDevice(event.target.value));
+refreshSync();
+
 async function refreshCalendar() {
   const range = calendarPeriod(), key = calendarKey(range);
   if (!range || calendarRequest?.key === key) return;
@@ -820,11 +2152,15 @@ async function refreshCalendar() {
   preserveView(()=>{state.calendarFailure='';fillChart();fillDetails();});
   const params = new URLSearchParams({start:range.start,end:range.end});
   try {
-    const data = await readJSON('/analytics.json?'+params,null,request.abort);
+    const data = await readJSON(usageUrl(params),null,request.abort);
     if (calendarRequest !== request || calendarKey(calendarPeriod()) !== key) return;
+    if (data.pending) {
+      checkPendingSync();
+      return;
+    }
     const next = normalize(data,range);
     preserveView(()=>{
-      state.calendarData={key,days:next.days};
+      state.calendarData={key,days:next.days,historyUpdatedAt:next.historyUpdatedAt};
       if (state.day && !activeBucket()) clearPeriodSelection();
       drawAnalyticViews();
     });
@@ -834,11 +2170,34 @@ async function refreshCalendar() {
   } finally {if(calendarRequest === request) calendarRequest=null;}
 }
 async function refreshUsage() {
+  if (usageRequest) usageRequest.abort();
+  const request = new AbortController();
+  usageRequest = request;
+  let failure = null;
   try {
-    const data=await readJSON('/analytics.json',error=>{
+    const data=await readJSON(usageUrl(),error=>{
+      if (usageRequest !== request) return;
+      failure = error?.collector;
+      if (usageScope==='local') {
+        byId('library-entry').hidden=byId('report-entry').hidden=demoMode || !error?.library_enabled;
+        byId('settings-entry').hidden=demoMode || !error?.settings_enabled;
+      }
       if (typeof error?.window_controls === 'boolean') setWindowControls(error.window_controls);
-    });
+    },request);
+    if (usageRequest !== request) return;
+    if (data.pending) {
+      status('status-usage','所选设备的用量等待云端同步。');
+      checkPendingSync();
+      return;
+    }
     const next=normalize(data);
+    if (usageScope==='local') {
+      byId('library-entry').hidden=byId('report-entry').hidden=demoMode || !data.library_enabled;
+      byId('settings-entry').hidden=demoMode || !data.settings_enabled;
+      const message = data.recovered_rows === null ? '恢复记录不可读，仅显示原始用量。' :
+        data.recovered_rows ? '本机已从备份补齐 '+showNumber(data.recovered_rows)+' 条记录。' : '';
+      status('library-notice',(data.partial_source?'原始历史不完整。':'')+message);
+    }
     setWindowControls(data.window_controls !== false);
     preserveView(()=>{
       Object.assign(state,next,{hasUsage:true});
@@ -847,6 +2206,13 @@ async function refreshUsage() {
     });
     await refreshCalendar();
   } catch {
+    if (usageRequest !== request) return;
+    if (usageScope === 'local') {
+      state.collector = failure || {state:'disconnected'};
+      state.codexCheck = null;
+      status('codex-check','');
+      fillCollector();
+    }
     const lastRead = state.updated ? '（上次读取于 '+state.today+' '+state.updated+'）' : '';
     status('status-usage',state.hasUsage ? '用量读取失败，保留上次数据'+lastRead+'。' : '暂时无法读取用量，可点击刷新重试。');
     if(!state.hasUsage) {
@@ -854,7 +2220,7 @@ async function refreshUsage() {
       byId('stamp').title='尚未读取用量';
       byId('details-list').replaceChildren(element('p','empty','用量数据尚未加载。'));
     }
-  }
+  } finally {if (usageRequest === request) usageRequest = null;}
 }
 async function refreshQuota() {
   try {

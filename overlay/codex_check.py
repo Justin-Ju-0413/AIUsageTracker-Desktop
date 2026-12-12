@@ -59,9 +59,31 @@ def parse_report(report, normalize_model):
     return usage, {key: value for key, value in cache.items() if value is not None}
 
 
+def compare_completed_days(usage, collected, first, today):
+    """Compare each source's model breakdown, ignoring dates absent from both."""
+    def by_day(values):
+        result = {}
+        for (day, model), count in values.items():
+            if first <= day < today:
+                result.setdefault(day, {})[model] = token_count(count)
+        return result
+
+    report, history = by_day(usage), by_day(collected)
+    days = report.keys() | history.keys()
+    differences = []
+    for day in sorted(days, reverse=True):
+        if report.get(day) == history.get(day):
+            continue
+        reported = sum(report[day].values()) if day in report else None
+        local = sum(history[day].values()) if day in history else None
+        differences.append({"date": day, "report_tokens": reported, "history_tokens": local})
+    return {"first": first, "last": (date.fromisoformat(today) - timedelta(days=1)).isoformat(),
+            "recorded": len(days), "matched": len(days) - len(differences), "differences": differences}
+
+
 class CodexChecker:
     def __init__(self, executable, timezone_name, read_usage, normalize_model, interval=60, *,
-                 runner=subprocess.run, clock=datetime.now):
+                 runner=subprocess.run, clock=datetime.now, window_days=30, cache_days=30):
         self.executable = os.fspath(executable)
         self.timezone_name = timezone_name
         self.read_usage = read_usage
@@ -69,12 +91,16 @@ class CodexChecker:
         self.interval = interval
         self.runner = runner
         self.clock = clock
+        self.window_days = window_days
+        self.cache_days = max(cache_days, window_days)
+        self._older_cache = {}
+        self.first_result = threading.Event()
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._thread = None
         self._result = None
         self._day = None
-        self._ahead = 0
+        self._previous_expected = None
 
     def start(self):
         with self._lock:
@@ -102,38 +128,77 @@ class CodexChecker:
             self._check_once()
             self._stop.wait(max(0, self.interval - (time.monotonic() - started)))
 
-    def _read_report(self, day):
-        since = day - timedelta(days=29)
+    def _read_report(self, day, days=None):
+        # ccusage's date bounds can cut through the first local calendar day.
+        # Validate the whole response first, then keep only the requested local dates.
+        first = day - timedelta(days=(days or self.window_days) - 1)
+        since, until = first - timedelta(days=1), day + timedelta(days=1)
         result = self.runner(
             [self.executable, "codex", "daily", "--offline", "--no-cost", "--timezone", self.timezone_name,
-             "--json", "--since", since.isoformat(), "--until", day.isoformat()],
+             "--json", "--since", since.isoformat(), "--until", until.isoformat()],
             env=dict(os.environ, CCUSAGE_TELEMETRY_DISABLED="1"),
             check=True, capture_output=True, encoding="utf-8", timeout=30,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        return parse_report(json.loads(result.stdout), self.normalize_model)
+        parsed = parse_report(json.loads(result.stdout), self.normalize_model)
+        start, end = first.isoformat(), day.isoformat()
+        return tuple({key: value for key, value in entries.items() if start <= key[0] <= end}
+                     for entries in parsed)
 
     def _check_once(self):
         day = self.clock().date()
         today = day.isoformat()
-        if today != self._day:
-            self._day, self._ahead = today, 0
+        first_check = today != self._day
+        if first_check:
+            self._day, self._previous_expected = today, None
+            self._older_cache = {}
+        reason, completed = None, None
+        stage = "report"
         try:
-            usage, cache = self._read_report(day)
+            # Reuse this day's first offline invocation to obtain older breakdowns.
+            # Never extend the live discrepancy window or spawn a second command.
+            usage, cache = self._read_report(day, self.cache_days if first_check else self.window_days)
+            first = (day - timedelta(days=self.window_days - 1)).isoformat()
+            if first_check:
+                self._older_cache = {k: v for k, v in cache.items() if k[0] < first}
+            else:
+                cache.update(self._older_cache)
+            stage = "history"
+            history = self.read_usage()
+            completed = compare_completed_days(usage, history, first, today)
             expected = Counter({model: count for (date_key, model), count in usage.items() if date_key == today})
             collected = Counter({
-                model: token_count(count) for (date_key, model), count in self.read_usage().items()
+                model: token_count(count) for (date_key, model), count in history.items()
                 if date_key == today
             })
             delta = sum(expected.values()) - sum(collected.values())
-            self._ahead = self._ahead + 1 if delta > 0 else 0
             if delta > 0:
-                state = "lagging" if self._ahead >= 2 else "pending"
+                # Active sessions add usage between every pair of samples. Only flag a
+                # persistent backlog when the previous model totals are still outstanding.
+                previous = self._previous_expected
+                if previous is None:
+                    state = "pending"
+                elif previous <= collected:
+                    state = "advancing"
+                else:
+                    state = "lagging"
+                self._previous_expected = expected
             else:
+                self._previous_expected = None
                 state = "current" if expected == collected else "different"
-        except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
-            self._ahead = 0
-            state, cache, delta = "unavailable", {}, None
-        status = {"state": state, "checked_at": self.clock().astimezone().isoformat(timespec="seconds"), "delta": delta}
+        except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
+            self._previous_expected = None
+            state, cache, delta, completed = "unavailable", {}, None, None
+            if stage == "history":
+                reason = "history"
+            elif isinstance(error, subprocess.TimeoutExpired):
+                reason = "timeout"
+            elif isinstance(error, (OSError, subprocess.SubprocessError)):
+                reason = "command"
+            else:
+                reason = "report"
+        status = {"state": state, "checked_at": self.clock().astimezone().isoformat(timespec="seconds"),
+                  "delta": delta, "reason": reason, "completed": completed}
         with self._lock:
             self._result = (today, status, cache)
+        self.first_result.set()

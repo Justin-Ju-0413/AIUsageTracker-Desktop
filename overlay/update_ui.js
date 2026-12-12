@@ -22,6 +22,7 @@
     error: '更新操作未完成。',
   };
   const busyPhases = new Set(['checking', 'downloading', 'restarting']);
+  const failedChecks = new Set(['network-error', 'rate-limited', 'invalid-manifest']);
 
   let snapshot = null;
   let loadedVersion = '';
@@ -49,7 +50,7 @@
   }
 
   function retryDeadline() {
-    if (snapshot?.checkOutcome !== 'rate-limited') return 0;
+    if (!failedChecks.has(snapshot?.checkOutcome)) return 0;
     const retryAt = snapshot?.retryAt;
     if (!Number.isFinite(retryAt)) return 0;
     const timestamp = new Date(retryAt * 1000).getTime();
@@ -61,7 +62,8 @@
     if (checkOutcome === 'rate-limited') {
       return retry ? 'GitHub 暂时限制了更新检查。' : '上次更新检查遇到 GitHub 限流，现在可以重试。';
     }
-    if (checkOutcome === 'network-error') return '上次更新检查未完成，请检查网络后重试。';
+    if (checkOutcome === 'network-error') return snapshot.checkMessage || '上次更新检查未完成，请检查网络后重试。';
+    if (checkOutcome === 'invalid-manifest') return snapshot.checkMessage || '更新清单未通过校验，已停止本次更新。';
     const suffix = snapshot.checkCached ? '（本机缓存）。' : '。';
     if (available) return (installable ? '有新版本可安装' : '此版本需要手动安装') + suffix;
     if (checkOutcome === 'current') return snapshot.checkCached ? '上次检查没有可用更新' + suffix : '已是最新正式版。';
@@ -74,13 +76,14 @@
     const blocked = busy() || reconnecting;
     const actionDisabled = blocked || Boolean(confirmation) || !snapshot.token;
     const installable = Boolean(available) && snapshot.installable !== false;
+    const failedCheck = failedChecks.has(snapshot.checkOutcome);
     const lastTime = Date.parse(lastChecked);
     const checked = item('checked');
     entry.hidden = false;
     entry.classList.toggle('on', Boolean(available));
     entry.setAttribute('aria-label', available ? '软件更新，有可用版本' : '软件更新');
     text(item('installed'), current || '—');
-    text(item('available'), available || '—');
+    text(item('available'), available && failedCheck ? available+'（上次成功检查）' : available || '—');
     text(checked, Number.isFinite(lastTime) ? localTime.format(lastTime) : '—');
     checked.dateTime = Number.isFinite(lastTime) ? lastChecked : '';
     const retry = retryDeadline();
@@ -88,7 +91,12 @@
     item('retry-label').hidden = item('retry').hidden = !retry;
     text(retryTime, retry ? localTime.format(retry) : '');
     retryTime.dateTime = retry ? new Date(retry).toISOString() : '';
-    const failedCheck = ['rate-limited', 'network-error'].includes(snapshot.checkOutcome);
+    const nextTime = item('next-time');
+    const next = Number.isFinite(snapshot.nextAutoAt) ? new Date(snapshot.nextAutoAt*1000) : null;
+    const showNext = failedCheck && !blocked && autoCheck && next && next.getTime() > Date.now();
+    item('next-label').hidden = item('next').hidden = !showNext;
+    text(nextTime, showNext ? localTime.format(next) : '');
+    nextTime.dateTime = showNext ? next.toISOString() : '';
     const lastSuccessful = Date.parse(snapshot.lastSuccessfulCheck);
     const showSuccess = failedCheck && Number.isFinite(lastSuccessful);
     const successTime = item('success-time');
@@ -98,7 +106,8 @@
     const phaseMessage = phase === 'error' && failedCheck ? '' : phases[phase];
     const statusText = reconnecting ? '正在等待面板服务重新连接…' : phaseMessage || checkStatus(installable, retry);
     text(status, statusText);
-    const message = error || (snapshot.error !== statusText ? snapshot.error : '') || '';
+    const message = error || (snapshot.error !== statusText && !(failedCheck && snapshot.error === snapshot.checkMessage)
+      ? snapshot.error : '') || '';
     text(item('error'), message);
     item('error').hidden = !message;
     check.disabled = actionDisabled || Boolean(retry);

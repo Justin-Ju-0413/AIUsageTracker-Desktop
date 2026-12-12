@@ -155,7 +155,93 @@
     } : null);
   }
 
-  const charts = {period, shift, buckets, pieSlices, pieGradient, linePoints};
+  // Each Token belongs to exactly one segment. In particular, cached reads are
+  // already included in the collector's input count. Never infer a missing split.
+  function tokenComposition(rows) {
+    const parts = {cached: 0, fresh: 0, unknownInput: 0, output: 0, unsplit: 0};
+    const known = value => Number.isSafeInteger(value) && value >= 0;
+    let total = 0, verifiedRows = 0, splitRows = 0;
+    for (const row of rows) {
+      const {tokens, input, output, cached_input: cached} = row;
+      if (!known(tokens) || !known(total + tokens)) return null;
+      total += tokens;
+      if (!known(input) || !known(output) || input + output !== tokens) {
+        parts.unsplit += tokens;
+        continue;
+      }
+      splitRows++;
+      parts.output += output;
+      if (known(cached) && cached <= input) {
+        verifiedRows++;
+        parts.cached += cached;
+        parts.fresh += input - cached;
+      } else {
+        parts.unknownInput += input;
+      }
+    }
+    const knownInput = parts.cached + parts.fresh;
+    const cacheShare = knownInput > 0 ? parts.cached / knownInput : null;
+    return {parts, total, verifiedRows, splitRows, cacheShare};
+  }
+
+  function activityRange(today, length) {
+    const start = readDay(today);
+    if (![90, 365].includes(length)) throw new RangeError("Unsupported activity window");
+    start.setUTCDate(start.getUTCDate() - length + 1);
+    return {start: dayKey(start), end: today, label: "近 " + length + " 天"};
+  }
+
+  function summarizeDays(days) {
+    let total = 0, recorded = 0, peak = null;
+    for (const day of days) {
+      if (day.value === null) continue;
+      total += day.value;
+      recorded++;
+      if (!peak || day.value >= peak.value) peak = day;
+    }
+    return {total, recorded, average: recorded ? total / recorded : null, peak};
+  }
+
+  function activity(days, source = "", model = "") {
+    const values = days.map(day => {
+      const selected = day.rows.filter(row =>
+        (!source || row.source_id === source) && (!model || row.model === model));
+      return {date: day.date, value: selected.length ? selected.reduce((n, row) => n + row.tokens, 0) : null};
+    });
+    const stats = summarizeDays(values);
+    // Both comparison windows end before today's (possibly incomplete) readings.
+    const span = days.length > 90 ? 30 : 7;
+    const recent = summarizeDays(values.slice(-span-1, -1));
+    const prior = summarizeDays(values.slice(-2*span-1, -span-1));
+    const change = prior.average > 0 && recent.average !== null ? recent.average / prior.average - 1 : null;
+    return {...stats, values, span, recent, prior, change};
+  }
+
+  // Monday-first columns. Split a year into two bands of whole weeks so that
+  // the smallest desktop window can still render an individually selectable day.
+  function heatBands(values) {
+    if (!values.length) return [];
+    const offset = (readDay(values[0].date).getUTCDay() + 6) % 7;
+    const weeks = Math.ceil((offset + values.length) / 7);
+    const width = weeks > 27 ? Math.ceil(weeks / 2) : weeks;
+    const result = [];
+    for (let i = 0; i < values.length; i++) {
+      const column = Math.floor((offset + i) / 7);
+      const band = Math.floor(column / width);
+      if (!result[band]) result.push({width, cells: []});
+      result[band].cells.push({...values[i], x: column % width, y: (offset + i) % 7});
+    }
+    return result;
+  }
+
+  function heatLevel(value, maximum) {
+    if (value === null) return -1;
+    if (value === 0) return 0;
+    return Math.min(4, Math.ceil(4 * Math.sqrt(value / maximum)));
+  }
+
+  const charts = {period, shift, buckets, pieSlices, pieGradient, linePoints,
+    tokenComposition, activityRange, activity, heatBands, heatLevel};
   globalThis.UsageCharts = charts;
   if (typeof module === "object" && module.exports) module.exports = charts;
 })();

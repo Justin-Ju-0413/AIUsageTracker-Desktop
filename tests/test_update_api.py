@@ -1,6 +1,8 @@
 import errno
 import hashlib
 import json
+import socket
+import ssl
 import sys
 import tempfile
 import threading
@@ -10,11 +12,12 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "overlay"))
 from dashboard import CHECK_CACHE_SECONDS, CHECK_INTERVAL, Handler, UpdateController, bind_dashboard
-from ota_release import RUNTIME_REQUIRED, IncompatibleRelease, RateLimited
+from ota_release import RUNTIME_REQUIRED, IncompatibleRelease, RateLimited, ReleaseError
 
 
 class UpdateApiTests(unittest.TestCase):
@@ -88,6 +91,21 @@ class UpdateApiTests(unittest.TestCase):
         self.server.updates = None
         self.assertEqual(self.request(), (200, {"enabled": False}))
         self.assertEqual(self.post("check")[0], 404)
+
+    def test_rejected_post_with_separately_sent_body_returns_json_without_parsing(self):
+        client = HTTPConnection("127.0.0.1", self.port, timeout=3)
+        self.addCleanup(client.close)
+        with patch.object(Handler, "action_payload", side_effect=AssertionError("parsed a rejected request")):
+            client.putrequest("POST", "/updates/check")
+            client.putheader("Content-Type", "application/json")
+            client.putheader("Content-Length", "2")
+            client.endheaders()
+            time.sleep(.025)
+            client.send(b"{}")
+            response = client.getresponse()
+            self.assertEqual(response.status, 403)
+            self.assertIn("error", json.load(response))
+        self.source.latest.assert_not_called()
 
     def test_preferences_persist_and_automatic_checks_are_daily(self):
         self.assertIsNone(self.request()[1]["checkOutcome"])
@@ -227,6 +245,87 @@ class UpdateApiTests(unittest.TestCase):
             state = self.new_controller().status()
             self.assertIsNone(state["checkOutcome"])
             self.assertEqual(state["retryAt"], 0)
+
+    def test_temporary_failures_retry_twice_then_return_to_daily_schedule(self):
+        self.source.latest.side_effect = TimeoutError("private detail")
+        for interval in (900, 3600, CHECK_INTERVAL, CHECK_INTERVAL):
+            now = self.clock.return_value
+            self.assertTrue(self.controller.check(automatic=True))
+            failure = self.wait_result()
+            self.assertEqual(failure["checkReason"], "timeout")
+            self.assertEqual(failure["retryAt"], now + 10)
+            self.assertEqual(failure["nextAutoAt"], now + interval)
+            self.assertNotIn("private detail", str(failure))
+            self.assertFalse(self.controller.check())
+            self.controller = self.new_controller()
+            self.server.updates = self.controller
+            self.assertEqual(self.controller.status()["nextAutoAt"], now + interval)
+            self.clock.return_value = now + interval - 1
+            self.assertFalse(self.controller.check(automatic=True))
+            self.clock.return_value += 1
+        self.source.latest.side_effect = None
+        self.assertTrue(self.controller.check(automatic=True))
+        result = self.wait_result()
+        self.assertEqual(result["checkOutcome"], "current")
+        self.assertFalse(result["checkMessage"])
+        self.assertIsNone(result["checkReason"])
+        self.assertEqual(result["nextAutoAt"], self.clock.return_value + CHECK_INTERVAL)
+        self.assertEqual(self.controller.store.read_preferences()["transientFailures"], 0)
+
+    def test_categorizes_wrapped_network_failures_without_saving_request_details(self):
+        for cause, reason, interval in (
+            (URLError(TimeoutError("private detail")), "timeout", 900),
+            (URLError(socket.gaierror("private detail")), "dns", 900),
+            (URLError(ssl.SSLError("private detail")), "tls", CHECK_INTERVAL),
+            (HTTPError("private detail", 503, "Unavailable", {}, None), "service", 900),
+            (HTTPError("private detail", 403, "Refused", {}, None), "http", CHECK_INTERVAL),
+        ):
+            with self.subTest(reason=reason):
+                self.source.latest.side_effect = None
+                self.assertTrue(self.controller.check())
+                success = self.wait_result()
+                self.clock.return_value += CHECK_CACHE_SECONDS
+                error = ReleaseError("private detail")
+                error.__cause__ = cause
+                self.source.latest.side_effect = error
+                self.assertTrue(self.controller.check())
+                state = self.wait_result()
+                self.assertEqual(state["checkReason"], reason)
+                self.assertEqual(state["nextAutoAt"], self.clock.return_value + interval)
+                self.assertEqual(state["lastSuccessfulCheck"], success["lastChecked"])
+                self.assertNotIn("private detail", str(self.controller.store.read_preferences()))
+                self.assertNotIn("private detail", str(state))
+                self.assertEqual(self.new_controller().status()["checkMessage"], state["checkMessage"])
+                self.clock.return_value += 11
+
+    def test_invalid_manifest_clears_old_install_offer_and_skips_fast_retries(self):
+        self.source.latest.return_value = {"version": "v0.2.1"}
+        self.assertTrue(self.controller.check())
+        self.assertTrue(self.wait_result()["installable"])
+        self.clock.return_value += CHECK_CACHE_SECONDS
+        self.source.latest.side_effect = ReleaseError("private detail")
+        self.assertTrue(self.controller.check())
+        result = self.wait_result()
+        self.assertIsNone(result["available"])
+        self.assertEqual(result["checkOutcome"], "invalid-manifest")
+        self.assertFalse(result["installable"])
+        self.assertFalse(self.controller.apply("v0.2.1"))
+        self.assertEqual(result["nextAutoAt"], self.clock.return_value + CHECK_INTERVAL)
+        self.assertEqual(self.new_controller().status()["checkOutcome"], "invalid-manifest")
+
+    def test_auto_disabled_and_rate_limits_override_normal_retry_times(self):
+        self.controller.set_auto_check(False)
+        self.source.latest.side_effect = OSError("disconnected")
+        self.assertTrue(self.controller.check())
+        self.assertEqual(self.wait_result()["nextAutoAt"], 0)
+        self.clock.return_value += 901
+        self.assertFalse(self.new_controller().check(automatic=True))
+        self.source.latest.side_effect = RateLimited(1800)
+        self.assertTrue(self.controller.check())
+        self.assertEqual(self.wait_result()["retryAt"], self.clock.return_value + 1800)
+        self.assertTrue(self.controller.set_auto_check(True))
+        self.assertFalse(self.controller.check(automatic=True))
+        self.assertEqual(self.controller.store.read_preferences()["transientFailures"], 0)
 
     def test_version_change_invalidates_previous_check_outcome_but_keeps_rate_limit(self):
         self.controller.store.write_preferences({
