@@ -321,10 +321,46 @@ class UsageEvent:
         self.cache_creation = cache_creation
         self.cache_read = cache_read
 
+        # Validate token composition
+        self._validate_tokens()
+
+    def _validate_tokens(self):
+        """Validate token counts follow Claude API rules.
+
+        According to Anthropic API:
+        - input_tokens: non-cached input tokens
+        - cache_creation_input_tokens: tokens written to cache
+        - cache_read_input_tokens: tokens read from cache (not counted in total)
+        - output_tokens: response tokens
+        - Total charged = input_tokens + cache_creation_input_tokens + output_tokens
+        """
+        # All values should be non-negative
+        if any(v < 0 for v in [self.tokens, self.input_tokens, self.output_tokens,
+                                self.cache_creation, self.cache_read]):
+            logger.warning(f"Negative token count detected for {self.model}")
+            return
+
+        # Total should equal input + cache_creation + output
+        expected_total = self.input_tokens + self.cache_creation + self.output_tokens
+        if expected_total != self.tokens:
+            logger.warning(
+                f"Token mismatch for {self.model}: "
+                f"total={self.tokens} but input({self.input_tokens}) + "
+                f"cache_creation({self.cache_creation}) + output({self.output_tokens}) = {expected_total}"
+            )
+
+        # Note: cache_read can be much larger than a single request's input
+        # because it represents cumulative cache hits across the conversation.
+        # We don't validate its upper bound here.
+
     def get_date_utc(self) -> str:
         """Extract YYYY-MM-DD date from ISO 8601 timestamp."""
         dt = datetime.fromisoformat(self.timestamp.replace('Z', '+00:00'))
         return dt.strftime("%Y-%m-%d")
+
+    def get_cached_input(self) -> int:
+        """Return cache read tokens for detailed analytics."""
+        return self.cache_read
 
 
 class SessionScanner:
@@ -465,7 +501,7 @@ class EventParser:
             timestamp=timestamp,
             model=model,
             tokens=tokens,
-            input_tokens=input_tokens + cache_creation,  # Total input including cache creation
+            input_tokens=input_tokens,  # Non-cached input tokens
             output_tokens=output_tokens,
             cache_creation=cache_creation,
             cache_read=cache_read
@@ -480,33 +516,51 @@ class UsageAggregator:
         Group usage events by (date, model) and sum tokens.
 
         Returns:
-            {date: {model: {tokens, input, output}}}
+            {date: {model: {tokens, input, output, cached_input}}}
         """
-        daily_usage = defaultdict(lambda: defaultdict(lambda: {'tokens': 0, 'input': 0, 'output': 0}))
+        daily_usage = defaultdict(lambda: defaultdict(
+            lambda: {'tokens': 0, 'input': 0, 'output': 0, 'cached_input': 0}
+        ))
 
         for event in events:
             date = event.get_date_utc()
             model = event.model
 
             daily_usage[date][model]['tokens'] += event.tokens
-            daily_usage[date][model]['input'] += event.input_tokens
+            # input field stores total input (non-cache + cache_creation)
+            daily_usage[date][model]['input'] += event.input_tokens + event.cache_creation
             daily_usage[date][model]['output'] += event.output_tokens
+            daily_usage[date][model]['cached_input'] += event.get_cached_input()
 
         # Convert defaultdict to regular dict for JSON serialization
         return {date: dict(models) for date, models in daily_usage.items()}
 
 
 class StateTracker:
-    """Manage fileOffsets for incremental parsing."""
+    """Manage fileOffsets and modification times for incremental parsing."""
 
     def __init__(self, history: dict):
         self.history = history
-        self.offsets = history.get('fileOffsets', {}).get(SOURCE_ID, {})
+        # Support both old format (int) and new format (dict with offset and mtime)
+        raw_offsets = history.get('fileOffsets', {}).get(SOURCE_ID, {})
+        self.offsets = {}
+
+        # Normalize to new format: {path: {'offset': int, 'mtime': float}}
+        for path, value in raw_offsets.items():
+            if isinstance(value, int):
+                # Old format: just offset
+                self.offsets[path] = {'offset': value, 'mtime': None}
+            elif isinstance(value, dict):
+                # New format
+                self.offsets[path] = value
+            else:
+                logger.warning(f"Invalid offset format for {path}, skipping")
 
     def get_offset(self, file_path: Path) -> int:
         """Get stored offset for a file, or 0 if first read."""
         normalized = self._normalize_path(file_path)
-        offset = self.offsets.get(normalized, 0)
+        entry = self.offsets.get(normalized, {})
+        offset = entry.get('offset', 0) if isinstance(entry, dict) else 0
 
         # Handle file rotation: if stored offset > current file size, reset
         try:
@@ -519,14 +573,59 @@ class StateTracker:
 
         return offset
 
-    def update_offset(self, file_path: Path, new_offset: int):
-        """Update stored offset for a file."""
+    def should_scan_file(self, file_path: Path) -> bool:
+        """Check if file should be scanned based on mtime."""
         normalized = self._normalize_path(file_path)
-        self.offsets[normalized] = new_offset
+        entry = self.offsets.get(normalized)
 
-    def get_all_offsets(self) -> Dict[str, int]:
+        if entry is None:
+            # New file, always scan
+            return True
+
+        stored_mtime = entry.get('mtime') if isinstance(entry, dict) else None
+        if stored_mtime is None:
+            # No mtime stored (old format), scan to be safe
+            return True
+
+        try:
+            current_mtime = file_path.stat().st_mtime
+            # Scan if file was modified after last seen time
+            # Use small epsilon to handle float precision issues
+            return current_mtime > stored_mtime + 0.001
+        except OSError:
+            # Cannot stat file, skip it
+            return False
+
+    def update_offset(self, file_path: Path, new_offset: int):
+        """Update stored offset and mtime for a file."""
+        normalized = self._normalize_path(file_path)
+        try:
+            mtime = file_path.stat().st_mtime
+        except OSError:
+            mtime = None
+
+        self.offsets[normalized] = {
+            'offset': new_offset,
+            'mtime': mtime
+        }
+
+    def get_all_offsets(self) -> Dict[str, dict]:
         """Get all offsets for persistence."""
         return self.offsets
+
+    def cleanup_old_offsets(self, max_entries: int):
+        """Remove oldest offset entries if count exceeds limit."""
+        if len(self.offsets) <= max_entries:
+            return
+
+        # Sort by mtime, keep most recent
+        sorted_entries = sorted(
+            self.offsets.items(),
+            key=lambda x: x[1].get('mtime', 0) if isinstance(x[1], dict) else 0,
+            reverse=True
+        )
+        self.offsets = dict(sorted_entries[:max_entries])
+        logger.info(f"Cleaned up old offsets, kept {max_entries} most recent")
 
     @staticmethod
     def _normalize_path(path: Path) -> str:
@@ -638,10 +737,27 @@ class ClaudeCollector:
         state_tracker = StateTracker(history)
 
         # Discover session files
-        session_files = self.scanner.scan()
-        if not session_files:
+        all_session_files = self.scanner.scan()
+        if not all_session_files:
             logger.warning("No session files found")
-            return {'files_processed': 0, 'tokens_collected': 0, 'errors': []}
+            return {'files_processed': 0, 'tokens_collected': 0, 'errors': [], 'files_skipped': 0}
+
+        # Smart incremental scan: only process changed files
+        session_files = []
+        files_skipped = 0
+        for file_path in all_session_files:
+            if state_tracker.should_scan_file(file_path):
+                session_files.append(file_path)
+            else:
+                files_skipped += 1
+                logger.debug(f"Skipping unchanged file: {file_path.name}")
+
+        if files_skipped > 0:
+            logger.info(f"Skipped {files_skipped} unchanged files (smart incremental scan)")
+
+        if not session_files:
+            logger.info("No new or modified files to process")
+            return {'files_processed': 0, 'tokens_collected': 0, 'errors': [], 'files_skipped': files_skipped}
 
         # Parse each file incrementally
         all_events = []
@@ -656,12 +772,18 @@ class ClaudeCollector:
 
             if events:
                 all_events.extend(events)
-                state_tracker.update_offset(file_path, next_offset)
                 files_processed += 1
                 logger.debug(f"  → {len(events)} usage events")
 
+            # Always update offset and mtime, even if no new events
+            state_tracker.update_offset(file_path, next_offset)
+
             if errors:
                 all_errors.extend(errors)
+
+        # Cleanup old offsets if needed
+        max_offsets = self.config.get('max_offset_entries', 1000)
+        state_tracker.cleanup_old_offsets(max_offsets)
 
         # Aggregate by date and model
         daily_usage = self.aggregator.aggregate(all_events)
@@ -689,6 +811,7 @@ class ClaudeCollector:
 
         return {
             'files_processed': files_processed,
+            'files_skipped': files_skipped,
             'tokens_collected': total_tokens,
             'errors': all_errors,
             'daily_usage': daily_usage
