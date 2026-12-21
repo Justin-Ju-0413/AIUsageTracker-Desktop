@@ -53,7 +53,37 @@ python overlay/claude_collector.py --dry-run
 
 # 详细日志
 python overlay/claude_collector.py --verbose
+
+# 诊断报告（检查配置、文件状态等）
+python overlay/claude_collector.py --diagnose
+
+# 重置文件偏移量（全量重新采集）
+python overlay/claude_collector.py --reset-offsets
 ```
+
+### 配置文件
+
+在 `%APPDATA%\token-usage-widget\claude-collector.json` 创建配置文件以自定义行为：
+
+```json
+{
+  "enabled": true,
+  "exclude_patterns": ["**/scratch-*", "**/temp-*"],
+  "max_file_size_mb": 100,
+  "collect_subagents": true,
+  "max_offset_entries": 1000
+}
+```
+
+**配置选项**：
+
+- `enabled` (bool): 是否启用采集器，默认 `true`
+- `exclude_patterns` (list): 排除的文件模式（fnmatch 语法），默认 `[]`
+- `max_file_size_mb` (number): 跳过大于此大小的文件，默认 100 MB
+- `collect_subagents` (bool): 是否采集子代理日志，默认 `true`（当前总是采集）
+- `max_offset_entries` (int): fileOffsets 最大条目数，默认 1000
+
+**配置优先级**: 命令行参数 > 配置文件 > 环境变量 > 默认值
 
 ### 自动运行
 
@@ -143,6 +173,21 @@ Register-ScheduledTask -TaskName "ClaudeUsageCollector" -Action $action -Trigger
 
 ## 故障排查
 
+### 运行诊断报告
+
+遇到问题时，首先运行诊断报告：
+
+```powershell
+python overlay/claude_collector.py --diagnose
+```
+
+诊断报告会检查：
+- Claude 目录和项目文件夹是否存在
+- 会话文件数量、大小和时间范围
+- history.json 是否可读写
+- 配置文件状态
+- 是否有损坏的 JSONL 文件
+
 ### 采集器未找到任何文件
 
 **症状**: `Found 0 JSONL files`
@@ -178,6 +223,31 @@ Register-ScheduledTask -TaskName "ClaudeUsageCollector" -Action $action -Trigger
 **原因**: `fileOffsets` 未正确保存
 
 **解决**: 检查 history.json 中是否有 `fileOffsets.claude-code` 字段
+
+### 文件被意外排除
+
+**症状**: 某些会话文件没有被采集
+
+**可能原因**:
+1. 文件大小超过 `max_file_size_mb` 限制（默认 100 MB）
+2. 文件名匹配配置文件中的 `exclude_patterns`
+
+**解决**:
+- 运行 `--diagnose` 查看配置
+- 检查或修改 `claude-collector.json` 配置文件
+- 使用 `--verbose` 查看详细日志
+
+### 完全重新采集
+
+如果数据不一致或怀疑有问题，可以重置采集状态：
+
+```powershell
+# 1. 重置文件偏移量
+python overlay/claude_collector.py --reset-offsets
+
+# 2. 重新运行采集
+python overlay/claude_collector.py
+```
 
 ## 技术细节
 

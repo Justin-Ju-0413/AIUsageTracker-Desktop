@@ -5,7 +5,7 @@ echo Claude Code Collector - Quick Check
 echo ============================================================
 echo.
 
-echo [1/3] Checking Python installation...
+echo [1/4] Checking Python installation...
 python --version
 if %ERRORLEVEL% NEQ 0 (
     echo [FAIL] Python not found
@@ -14,7 +14,15 @@ if %ERRORLEVEL% NEQ 0 (
 echo [OK] Python available
 echo.
 
-echo [2/3] Running collector in dry-run mode...
+echo [2/4] Running diagnostic report...
+python overlay\claude_collector.py --diagnose
+if %ERRORLEVEL% NEQ 0 (
+    echo [FAIL] Diagnostic failed
+    exit /b 1
+)
+echo.
+
+echo [3/4] Running collector in dry-run mode...
 python overlay\claude_collector.py --dry-run
 if %ERRORLEVEL% NEQ 0 (
     echo [FAIL] Collector failed
@@ -22,7 +30,7 @@ if %ERRORLEVEL% NEQ 0 (
 )
 echo.
 
-echo [3/3] Running tests...
+echo [4/4] Running tests...
 python tests\test_claude_collector.py
 if %ERRORLEVEL% NEQ 0 (
     echo [FAIL] Tests failed
@@ -36,6 +44,9 @@ echo ============================================================
 echo.
 echo To collect Claude usage now, run:
 echo   python overlay\claude_collector.py
+echo.
+echo To see diagnostics, run:
+echo   python overlay\claude_collector.py --diagnose
 echo.
 echo Or start the full dashboard with:
 echo   pythonw launch.pyw
