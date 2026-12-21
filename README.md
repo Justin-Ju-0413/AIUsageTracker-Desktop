@@ -117,7 +117,9 @@ python overlay/dashboard.py
 | 面板内容 | 数据来源 |
 | --- | --- |
 | 订阅额度与重置时间 | 本机 AI Usage Tracker Monitor 的 `http://localhost:5000/api/usage/grouped` |
-| Token 趋势与明细 | TokenUsageWidget 或其他工具提供的兼容 `history.json` |
+| Token 趋势与明细 | TokenUsageWidget 或其他工具提供的兼容 `history.json`，包括内置的 Claude Code 采集器 |
+
+**Claude Code 用量采集**：启动器自动运行 `claude_collector.py` 从 `%USERPROFILE%\.claude\projects\**\*.jsonl` 读取对话日志，聚合后以 `claude-code` 源写入 `history.json`。支持增量更新，避免重复计数。[详细说明](docs/claude-collector.md)
 
 | 环境变量 | 用途与默认值 |
 | --- | --- |

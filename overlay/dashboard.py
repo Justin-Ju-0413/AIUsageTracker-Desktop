@@ -64,6 +64,7 @@ SOURCE_COLORS = {
     "Codex": "#35c46a",
     "ZCode": "#c084fc",
     "DeepSeek Harness": "#f0a13a",
+    "Claude Code": "#d97757",  # Anthropic brand warm orange
 }
 
 # The same model shows up under different names depending on which client
@@ -75,6 +76,10 @@ MODEL_ALIASES = {
     "hy4-preview": "Hy4 Preview",
     "step-5-preview": "Step 5 Preview",
     "gpt-6.1-sol": "GPT-6.1 Sol",
+    "claude-opus-5-5": "Claude Opus 5.5",
+    "claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "claude-haiku-5-5": "Claude Haiku 5.5",
+    "claude-fable-5-2": "Claude Fable 5.2",
 }
 
 
