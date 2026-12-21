@@ -1,0 +1,224 @@
+# Claude Code 采集桥使用说明
+
+## 功能说明
+
+**claude_collector.py** 从 Claude Code 本地项目日志中读取 token 使用记录，聚合后写入 `history.json`，使 AIUsageTracker 面板能够显示 Claude 的用量趋势。
+
+### 采集范围
+
+- 读取 `%USERPROFILE%\.claude\projects\**\*.jsonl` 中的所有对话日志
+- 包含主会话和子代理（subagents、workflows）的用量
+- 按日期和模型聚合
+- 以 `claude-code` 作为数据源标识
+
+### 采集字段
+
+从每个 `assistant` 类型事件中提取：
+
+- **tokens**: `input_tokens + cache_creation_input_tokens + output_tokens`
+- **input**: 输入 token（包含缓存创建）
+- **output**: 输出 token
+- **model**: 模型名称（如 `claude-opus-5-5`）
+- **timestamp**: UTC 时间戳，用于日期分组
+
+### 状态管理
+
+采集器使用 `fileOffsets` 机制跟踪读取位置：
+
+```json
+{
+  "fileOffsets": {
+    "claude-code": {
+      "C:\\Users\\...\\project.jsonl": 12345
+    }
+  }
+}
+```
+
+- 首次运行从文件开头读取
+- 后续运行从上次停止的位置继续
+- 避免重复计数
+- 支持文件轮转检测（offset > file_size 时重新读取）
+
+## 使用方式
+
+### 手动运行
+
+```powershell
+# 在仓库根目录
+python overlay/claude_collector.py
+
+# 预览模式（不写入 history.json）
+python overlay/claude_collector.py --dry-run
+
+# 详细日志
+python overlay/claude_collector.py --verbose
+```
+
+### 自动运行
+
+采集器已集成到 `launch.pyw` 启动流程：
+
+1. 启动 Monitor（配额数据）
+2. 启动 Dashboard（面板服务）
+3. **运行 Claude 采集器**（同步本地用量）
+4. 启动 TokenUsageWidget（其他来源）
+5. 打开浏览器窗口
+
+每次启动面板时自动采集最新 Claude 用量。
+
+### 定期采集
+
+可通过 Windows 计划任务定期运行采集器：
+
+```powershell
+# 创建每小时运行的任务
+$action = New-ScheduledTaskAction -Execute "pythonw.exe" `
+    -Argument "C:\path\to\AIUsageTracker-Desktop\overlay\claude_collector.py"
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Hours 1)
+Register-ScheduledTask -TaskName "ClaudeUsageCollector" -Action $action -Trigger $trigger
+```
+
+## 面板显示
+
+采集成功后，在 AIUsageTracker 面板中：
+
+### 数据来源
+
+- **来源名称**: Claude Code
+- **品牌色**: `#d97757`（Anthropic 橙色）
+- **支持的图表**: 折线图、柱状图、饼图、热力图
+
+### 功能覆盖
+
+✅ **支持的功能**:
+- 用量趋势（按周/月/年）
+- 热力图（90天/365天）
+- 按来源和模型筛选
+- Token 构成分析（输入/输出）
+- 本机备份与恢复
+- CSV/JSON 导出
+- 周报/月报生成
+
+❌ **暂不支持**:
+- 缓存读取拆分（需 ccusage 集成）
+- Anthropic API 配额查询（Monitor 未支持）
+
+## 数据格式
+
+### history.json 结构
+
+```json
+{
+  "lastUpdated": 1704038400000,
+  "days": {
+    "2026-12-21": {
+      "claude-code": {
+        "Claude Opus 5.5": {
+          "tokens": 6227059,
+          "input": 4832451,
+          "output": 1394608
+        }
+      },
+      "codex": { ... },
+      "workbuddy-cn": { ... }
+    }
+  },
+  "fileOffsets": {
+    "claude-code": {
+      "C:\\Users\\16084\\.claude\\projects\\...": 845123
+    }
+  }
+}
+```
+
+### 模型名称规范化
+
+采集器存储原始模型名（如 `claude-opus-5-5`），面板自动规范化显示：
+
+- `claude-opus-5-5` → Claude Opus 5.5
+- `claude-sonnet-5-5` → Claude Sonnet 5.5
+- `claude-haiku-5-5` → Claude Haiku 5.5
+- `claude-fable-5-2` → Claude Fable 5.2
+
+## 故障排查
+
+### 采集器未找到任何文件
+
+**症状**: `Found 0 JSONL files`
+
+**原因**: `~/.claude/projects` 目录不存在或为空
+
+**解决**: 确保 Claude Code 有活动的会话记录
+
+### Token 数量为 0
+
+**症状**: `Collected 0 tokens`
+
+**原因**:
+- JSONL 文件中没有 `assistant` 类型事件
+- 所有事件缺少 `message.usage` 字段
+
+**解决**: 检查日志文件格式是否正确
+
+### 写入失败
+
+**症状**: `Failed to write history.json: Permission denied`
+
+**原因**: 文件被其他进程锁定或权限不足
+
+**解决**:
+- 关闭正在读取 history.json 的程序
+- 确保 `%APPDATA%\token-usage-widget` 目录可写
+
+### 增量更新不工作
+
+**症状**: 每次运行都重新读取全部文件
+
+**原因**: `fileOffsets` 未正确保存
+
+**解决**: 检查 history.json 中是否有 `fileOffsets.claude-code` 字段
+
+## 技术细节
+
+### 并发安全
+
+- 多进程可同时读取 history.json（Dashboard、Widget）
+- 写入使用原子操作（temp file + `os.replace()`）
+- 无需显式文件锁
+
+### 时区处理
+
+- Claude 事件使用 UTC 时间戳
+- 采集器按 UTC 日期分组
+- 面板按系统时区显示
+
+### 错误处理
+
+- 单个文件解析失败不影响其他文件
+- JSON 解码错误记录到日志并跳过
+- 采集器返回错误列表供诊断
+
+### 性能优化
+
+- 增量解析（只读取新内容）
+- 状态跟踪避免重复计算
+- 单次扫描处理所有文件
+
+## 版本兼容性
+
+- **Python**: 3.10+（使用标准库，无额外依赖）
+- **Claude Code**: 2.1.x（基于当前日志格式）
+- **AIUsageTracker**: v0.3.1+（需要 claude-code 源支持）
+
+## 未来增强
+
+- [ ] 支持 `ccusage claude` 命令进行离线核对
+- [ ] 通过 Anthropic API 查询配额状态
+- [ ] 缓存读取 token 的详细拆分
+- [ ] 多时区支持（通过 `AI_USAGE_TRACKER_CODEX_TIMEZONE`）
+- [ ] 实时监控模式（文件系统 watcher）
+
+## 许可证
+
+本采集桥遵循 AIUsageTracker-Desktop 的 MIT 许可证。

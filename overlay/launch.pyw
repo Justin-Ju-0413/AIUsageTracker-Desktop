@@ -43,6 +43,7 @@ WIDGET_HOST = os.path.join(APP, "widget_host.py")
 WIDGET_PY = os.environ.get("AI_USAGE_TRACKER_WIDGET_PYTHON")
 if not WIDGET_PY and find_spec("webview") is not None:
     WIDGET_PY = PYTHONW
+CLAUDE_COLLECTOR = os.path.join(APP, "claude_collector.py")
 DASHBOARD_URL = "http://127.0.0.1:8765"
 DASHBOARD_GEOM = (650, 70, 460, 790)
 
@@ -441,6 +442,30 @@ def main():
 
     start_monitor(base)
     start_panel(base)
+
+    # Run Claude Code collector to sync local usage
+    if os.path.isfile(CLAUDE_COLLECTOR):
+        try:
+            print("Running Claude Code collector...")
+            result = subprocess.run(
+                [PYTHONW, CLAUDE_COLLECTOR],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env=base,
+            )
+            if result.returncode == 0:
+                # Extract summary from output
+                for line in result.stdout.splitlines():
+                    if '[OK]' in line:
+                        print(f"  {line.strip()}")
+                        break
+            else:
+                print(f"  Warning: collector exited with code {result.returncode}")
+        except subprocess.TimeoutExpired:
+            print("  Warning: collector timed out")
+        except Exception as e:
+            print(f"  Warning: collector failed: {e}")
 
     # The optional Codex launcher starts both the default widget and its sync process.
     collector_entry = WIDGET
