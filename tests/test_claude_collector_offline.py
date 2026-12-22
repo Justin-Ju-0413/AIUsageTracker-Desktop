@@ -180,6 +180,66 @@ class IncrementalTests(CollectorTestCase):
         self.assertEqual(self.claude_day("2026-12-21")["claude-opus-5-5"]["tokens"], 30)
         self.assertEqual(self.claude_day("2026-12-22")["claude-opus-5-5"]["tokens"], 17)
 
+    def test_same_day_rotation_replaces_instead_of_double_counting(self):
+        session = self.projects / "p" / "s.jsonl"
+        write_jsonl(session, [assistant_event("2026-12-21T10:00:00Z")])
+        self.collect()
+        # Rewrite the same day with a different event; the old event is gone
+        write_jsonl(session, [assistant_event("2026-12-21T11:00:00Z", output_tokens=7)])
+        os.utime(session, (time.time() + 5, time.time() + 5))
+        self.collect()
+        self.assertEqual(self.claude_day("2026-12-21")["claude-opus-5-5"],
+                         {"tokens": 17, "input": 10, "output": 7, "cached_input": 0})
+
+    def test_rotation_rebuild_includes_unchanged_files(self):
+        rotated = self.projects / "p" / "a.jsonl"
+        steady = self.projects / "p" / "b.jsonl"
+        write_jsonl(rotated, [assistant_event("2026-12-21T10:00:00Z")])
+        write_jsonl(steady, [assistant_event("2026-12-21T10:01:00Z", input_tokens=20, output_tokens=20)])
+        self.collect()
+        self.assertEqual(self.claude_day("2026-12-21")["claude-opus-5-5"]["tokens"], 70)
+        # Rotate only a.jsonl; b.jsonl is unchanged and normally skipped
+        write_jsonl(rotated, [assistant_event("2026-12-22T10:00:00Z", output_tokens=7)])
+        os.utime(rotated, (time.time() + 5, time.time() + 5))
+        self.collect()
+        self.assertEqual(self.claude_day("2026-12-21")["claude-opus-5-5"]["tokens"], 40)
+        self.assertEqual(self.claude_day("2026-12-22")["claude-opus-5-5"]["tokens"], 17)
+
+    def test_truncated_file_with_old_mtime_is_still_rescanned(self):
+        session = self.projects / "p" / "s.jsonl"
+        write_jsonl(session, [assistant_event("2026-12-21T10:00:00Z")])
+        self.collect()
+        write_jsonl(session, [assistant_event("2026-12-21T11:00:00Z", output_tokens=7)])
+        os.utime(session, (time.time() - 3600, time.time() - 3600))
+        self.collect()
+        self.assertEqual(self.claude_day("2026-12-21")["claude-opus-5-5"]["tokens"], 17)
+
+    def test_offset_eviction_does_not_recount_existing_files(self):
+        for i in range(4):
+            write_jsonl(self.projects / "p" / f"s{i}.jsonl", [assistant_event("2026-12-21T10:00:00Z")])
+        self.config.config["max_offset_entries"] = 2
+        for _ in range(3):
+            self.collect()
+            self.assertEqual(self.claude_day("2026-12-21")["claude-opus-5-5"]["tokens"], 120)
+        self.assertEqual(len(self.history()["fileOffsets"]["claude-code"]), 4)
+
+    def test_offset_cleanup_prunes_deleted_files(self):
+        sessions = []
+        for i in range(4):
+            session = self.projects / "p" / f"s{i}.jsonl"
+            write_jsonl(session, [assistant_event("2026-12-21T10:00:00Z")])
+            sessions.append(session)
+        self.config.config["max_offset_entries"] = 2
+        self.collect()
+        sessions[0].unlink()
+        sessions[1].unlink()
+        append_jsonl(sessions[2], [assistant_event("2026-12-21T11:00:00Z", input_tokens=1, output_tokens=1)])
+        os.utime(sessions[2], (time.time() + 5, time.time() + 5))
+        self.collect()
+        offsets = self.history()["fileOffsets"]["claude-code"]
+        self.assertEqual(len(offsets), 2)
+        self.assertEqual(self.claude_day("2026-12-21")["claude-opus-5-5"]["tokens"], 122)
+
     def test_legacy_integer_offset_format_supported(self):
         session = self.projects / "p" / "s.jsonl"
         write_jsonl(session, [assistant_event("2026-12-21T10:00:00Z")])
@@ -277,12 +337,16 @@ class ConfigAndHistoryTests(CollectorTestCase):
         with self.assertLogs("claude_collector", level="WARNING"):
             self.collect()
 
-    def test_offset_cleanup_keeps_most_recent(self):
+    def test_offset_cleanup_never_evicts_existing_files(self):
+        # Offsets for existing files are dedup state; evicting them would make
+        # the next run re-count those files. Only deleted files are pruned.
         for i in range(4):
             write_jsonl(self.projects / "p" / f"s{i}.jsonl", [assistant_event("2026-12-21T10:00:00Z")])
         self.config.config["max_offset_entries"] = 2
-        self.collect()
-        self.assertEqual(len(self.history()["fileOffsets"]["claude-code"]), 2)
+        with self.assertLogs("claude_collector", level="WARNING") as logs:
+            self.collect()
+        self.assertEqual(len(self.history()["fileOffsets"]["claude-code"]), 4)
+        self.assertTrue(any("max_offset_entries" in line for line in logs.output))
 
 
 class DiagnosticTests(CollectorTestCase):

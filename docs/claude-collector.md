@@ -38,7 +38,7 @@
 - 首次运行从文件开头读取
 - 后续运行从上次停止的位置继续
 - 避免重复计数
-- 支持文件轮转检测（offset > file_size 时重新读取）
+- 支持文件轮转/截断检测：任一已跟踪文件出现 `offset > file_size` 时触发全量重建（所有会话文件从 0 重新解析，并以当前磁盘内容替换 `claude-code` 的每日数据）
 
 ## 使用方式
 
@@ -81,7 +81,7 @@ python overlay/claude_collector.py --reset-offsets
 - `exclude_patterns` (list): 排除的文件模式（fnmatch 语法），默认 `[]`
 - `max_file_size_mb` (number): 跳过大于此大小的文件，默认 100 MB
 - `collect_subagents` (bool): 是否采集子代理日志，默认 `true`（当前总是采集）
-- `max_offset_entries` (int): fileOffsets 最大条目数，默认 1000
+- `max_offset_entries` (int): fileOffsets 清理阈值，默认 1000。超过阈值时只清理文件已不存在的条目；仍存在的文件永不驱逐（offset 是去重状态，驱逐会导致重复计数），超出时记录警告
 
 **配置优先级**: 命令行参数 > 配置文件 > 环境变量 > 默认值
 
@@ -283,10 +283,11 @@ total_tokens = input_tokens + cache_creation_input_tokens + output_tokens
 ```
 
 **扫描策略**:
-1. 首次运行：读取所有文件
-2. 后续运行：只扫描 `mtime > last_seen_mtime` 的文件
-3. 新文件：自动检测并采集
-4. 文件轮转：检测到 `offset > file_size` 时自动重置
+1. 首次运行（无 offset 记录）：读取所有文件，以全量结果写入
+2. 后续运行：只扫描 `mtime > last_seen_mtime` 的文件，新解析的事件作为增量累加到已有每日数据
+3. 新文件：自动检测并从 0 读取，累加到已有每日数据
+4. 文件轮转/截断：任一已跟踪文件 `offset > file_size` 时忽略 mtime，所有会话文件从 0 重新解析，并以全量结果替换 `claude-code` 的每日数据（被删除文件的历史贡献随之移除），不会重复计数
+5. offset 清理：只移除已删除文件的 offset 条目，仍存在的文件永不驱逐
 
 **性能提升**:
 - 大型会话库（100+ 项目）：从秒级降到毫秒级
@@ -373,6 +374,13 @@ total_tokens = input_tokens + cache_creation_input_tokens + output_tokens
 - [x] **诊断报告**（Phase 1 完成）
 
 ## 变更日志
+
+### 增量准确性修复 (2026-12-23)
+- ✅ offset 清理只移除已删除文件的条目，不再驱逐仍存在的文件（修复多次采集后 token 持续增长）
+- ✅ 文件轮转/截断（`offset > file_size`）触发全量重建并替换数据，修复同日重复计数
+- ✅ 轮转重建时包含未修改文件，修复历史数据丢失
+- ✅ mtime 较旧的截断文件也会被重新扫描
+- ✅ 新增离线回归测试并接入 CI
 
 ### Phase 3 (2026-12-22)
 - ✅ Dashboard 设置中心集成

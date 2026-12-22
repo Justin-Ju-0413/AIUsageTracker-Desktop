@@ -567,18 +567,37 @@ class StateTracker:
         offset = entry.get('offset', 0) if isinstance(entry, dict) else 0
 
         # Handle file rotation: if stored offset > current file size, reset
-        try:
-            current_size = file_path.stat().st_size
-            if offset > current_size:
-                logger.warning(f"File {file_path.name} appears rotated (offset {offset} > size {current_size}), resetting")
-                return 0
-        except OSError:
-            pass
+        if self.is_rotated(file_path):
+            try:
+                current_size = file_path.stat().st_size
+            except OSError:
+                current_size = 0
+            logger.warning(f"File {file_path.name} appears rotated (offset {offset} > size {current_size}), resetting")
+            return 0
 
         return offset
 
+    def is_rotated(self, file_path: Path) -> bool:
+        """Return True if the stored offset lies beyond the current file size.
+
+        This happens when a session log is truncated or replaced by a shorter
+        file. The already-stored offset is then meaningless and the whole
+        collection has to be rebuilt from offset 0.
+        """
+        normalized = self._normalize_path(file_path)
+        entry = self.offsets.get(normalized)
+        if not isinstance(entry, dict):
+            return False
+        offset = entry.get('offset', 0)
+        if not isinstance(offset, int) or offset <= 0:
+            return False
+        try:
+            return offset > file_path.stat().st_size
+        except OSError:
+            return False
+
     def should_scan_file(self, file_path: Path) -> bool:
-        """Check if file should be scanned based on mtime."""
+        """Check if file should be scanned based on mtime and rotation."""
         normalized = self._normalize_path(file_path)
         entry = self.offsets.get(normalized)
 
@@ -589,6 +608,10 @@ class StateTracker:
         stored_mtime = entry.get('mtime') if isinstance(entry, dict) else None
         if stored_mtime is None:
             # No mtime stored (old format), scan to be safe
+            return True
+
+        # A truncated/rotated file must be rescanned even if its mtime is old
+        if self.is_rotated(file_path):
             return True
 
         try:
@@ -618,18 +641,27 @@ class StateTracker:
         return self.offsets
 
     def cleanup_old_offsets(self, max_entries: int):
-        """Remove oldest offset entries if count exceeds limit."""
+        """Prune offset entries for files that no longer exist.
+
+        Offsets are deduplication state: re-scanning a file whose usage is
+        already in history would count that usage again. Entries for files
+        that still exist are therefore never evicted, even when their count
+        exceeds ``max_entries``. Only entries whose file is gone are removed.
+        """
         if len(self.offsets) <= max_entries:
             return
 
-        # Sort by mtime, keep most recent
-        sorted_entries = sorted(
-            self.offsets.items(),
-            key=lambda x: x[1].get('mtime', 0) if isinstance(x[1], dict) else 0,
-            reverse=True
-        )
-        self.offsets = dict(sorted_entries[:max_entries])
-        logger.info(f"Cleaned up old offsets, kept {max_entries} most recent")
+        missing = [path for path in self.offsets if not Path(path).exists()]
+        for path in missing:
+            del self.offsets[path]
+
+        if missing:
+            logger.info(f"Cleaned up {len(missing)} offsets for deleted files")
+        if len(self.offsets) > max_entries:
+            logger.warning(
+                f"{len(self.offsets)} tracked files exceed max_offset_entries ({max_entries}); "
+                "keeping offsets for existing files to avoid double counting"
+            )
 
     @staticmethod
     def _normalize_path(path: Path) -> str:
@@ -756,15 +788,29 @@ class ClaudeCollector:
             logger.warning("No session files found")
             return {'files_processed': 0, 'tokens_collected': 0, 'errors': [], 'files_skipped': 0}
 
-        # Smart incremental scan: only process changed files
+        # Detect rotation/truncation before choosing a scan strategy. A rotated
+        # file invalidates the incremental state: the replaced content may be
+        # gone, so the only consistent result is a full rebuild of the
+        # claude-code data from every session file, starting at offset 0.
+        rotated_files = [f for f in all_session_files if state_tracker.is_rotated(f)]
+        rebuild = bool(rotated_files)
+
         session_files = []
         files_skipped = 0
-        for file_path in all_session_files:
-            if state_tracker.should_scan_file(file_path):
-                session_files.append(file_path)
-            else:
-                files_skipped += 1
-                logger.debug(f"Skipping unchanged file: {file_path.name}")
+        if rebuild:
+            logger.warning(
+                f"Detected {len(rotated_files)} rotated/truncated session file(s); "
+                "rebuilding claude-code usage from scratch"
+            )
+            session_files = list(all_session_files)
+        else:
+            # Smart incremental scan: only process changed files
+            for file_path in all_session_files:
+                if state_tracker.should_scan_file(file_path):
+                    session_files.append(file_path)
+                else:
+                    files_skipped += 1
+                    logger.debug(f"Skipping unchanged file: {file_path.name}")
 
         if files_skipped > 0:
             logger.info(f"Skipped {files_skipped} unchanged files (smart incremental scan)")
@@ -773,13 +819,13 @@ class ClaudeCollector:
             logger.info("No new or modified files to process")
             return {'files_processed': 0, 'tokens_collected': 0, 'errors': [], 'files_skipped': files_skipped}
 
-        # Parse each file incrementally
+        # Parse each file incrementally (or from the start on a rebuild)
         all_events = []
         all_errors = []
         files_processed = 0
 
         for file_path in session_files:
-            start_offset = state_tracker.get_offset(file_path)
+            start_offset = 0 if rebuild else state_tracker.get_offset(file_path)
             logger.debug(f"Parsing {file_path.name} from offset {start_offset}")
 
             events, next_offset, errors = self.parser.parse_file(file_path, start_offset)
@@ -818,8 +864,11 @@ class ClaudeCollector:
 
         # Write updated history (unless dry-run)
         if not self.dry_run:
+            # A rebuild replaces claude-code daily data; otherwise new events are
+            # incremental deltas added to the existing totals (if offsets existed).
+            accumulate = state_tracker.had_offsets and not rebuild
             merged = self.history_manager.merge(history, daily_usage, state_tracker.get_all_offsets(),
-                                                accumulate=state_tracker.had_offsets)
+                                                accumulate=accumulate)
             self.history_manager.write_atomic(merged)
         else:
             logger.info("DRY RUN: not writing to history.json")
