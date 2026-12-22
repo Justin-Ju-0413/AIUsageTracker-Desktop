@@ -556,6 +556,10 @@ class StateTracker:
             else:
                 logger.warning(f"Invalid offset format for {path}, skipping")
 
+        # With stored offsets, new events are incremental deltas and must be added
+        # to existing daily totals; without them the scan is a full rebuild.
+        self.had_offsets = bool(self.offsets)
+
     def get_offset(self, file_path: Path) -> int:
         """Get stored offset for a file, or 0 if first read."""
         normalized = self._normalize_path(file_path)
@@ -659,19 +663,29 @@ class HistoryManager:
             logger.error(f"Cannot read history.json: {e}")
             return {'days': {}}
 
-    def merge(self, history: dict, daily_usage: Dict[str, Dict[str, dict]], offsets: Dict[str, int]) -> dict:
+    def merge(self, history: dict, daily_usage: Dict[str, Dict[str, dict]], offsets: Dict[str, int],
+              accumulate: bool = False) -> dict:
         """
         Merge claude-code usage into history, preserving other sources.
 
-        Strategy: Replace claude-code data for each date, keep other sources intact.
+        Strategy: replace claude-code data for each date on a full rebuild, or
+        add incremental deltas to existing totals when offsets already existed.
         """
         merged = history.copy()
         days = merged.setdefault('days', {})
 
         for date, models in daily_usage.items():
             date_sources = days.setdefault(date, {})
-            # Replace claude-code data for this date
-            date_sources[SOURCE_ID] = models
+            if not accumulate or not isinstance(date_sources.get(SOURCE_ID), dict):
+                date_sources[SOURCE_ID] = models
+                continue
+            existing = date_sources[SOURCE_ID]
+            for model, values in models.items():
+                if not isinstance(existing.get(model), dict):
+                    existing[model] = values
+                    continue
+                for key in ('tokens', 'input', 'output', 'cached_input'):
+                    existing[model][key] = existing[model].get(key, 0) + values.get(key, 0)
 
         # Update fileOffsets
         file_offsets = merged.setdefault('fileOffsets', {})
@@ -804,7 +818,8 @@ class ClaudeCollector:
 
         # Write updated history (unless dry-run)
         if not self.dry_run:
-            merged = self.history_manager.merge(history, daily_usage, state_tracker.get_all_offsets())
+            merged = self.history_manager.merge(history, daily_usage, state_tracker.get_all_offsets(),
+                                                accumulate=state_tracker.had_offsets)
             self.history_manager.write_atomic(merged)
         else:
             logger.info("DRY RUN: not writing to history.json")
