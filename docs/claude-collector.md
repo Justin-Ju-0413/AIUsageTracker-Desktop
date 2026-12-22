@@ -322,6 +322,46 @@ total_tokens = input_tokens + cache_creation_input_tokens + output_tokens
 - **Claude Code**: 2.1.x（基于当前日志格式）
 - **AIUsageTracker**: v0.3.1+（需要 claude-code 源支持）
 
+## 设置中心集成
+
+在 Dashboard 设置面板中可以管理 Claude Code 采集器：
+
+### UI 功能
+
+1. **状态显示**：
+   - 自动检测 Claude Code 安装状态
+   - 显示会话文件数量和总大小
+   - 显示最新会话时间
+   - 提供诊断建议
+
+2. **立即采集**：
+   - 点击"立即采集"按钮手动触发采集
+   - 显示采集结果（文件数、token 数、跳过数）
+   - 自动刷新主面板数据
+
+3. **诊断功能**：
+   - 点击"诊断"按钮查看完整系统报告
+   - 包含 Claude 目录、history 文件、会话文件详情
+   - 提供具体建议（如重置 offsets）
+
+### API 端点
+
+**GET `/claude-collector/status`**
+- 获取采集器状态
+- 返回：enabled, claude_exists, projects_exists, total_files, total_size_mb, newest_session, recommendations
+
+**GET `/claude-collector/diagnose`**
+- 运行完整诊断报告
+- 返回：与 `--diagnose` 命令相同的详细信息
+
+**POST `/claude-collector/collect`**
+- 执行采集任务
+- 返回：files_processed, files_skipped, tokens_collected, errors (前 5 条)
+
+### 位置
+
+设置 → 采集与核对 → Claude Code 采集
+
 ## 未来增强
 
 - [ ] 通过 Anthropic API 查询配额状态
@@ -333,6 +373,13 @@ total_tokens = input_tokens + cache_creation_input_tokens + output_tokens
 - [x] **诊断报告**（Phase 1 完成）
 
 ## 变更日志
+
+### Phase 3 (2026-12-22)
+- ✅ Dashboard 设置中心集成
+- ✅ 状态监控 UI（实时显示会话文件统计）
+- ✅ 立即采集按钮（手动触发）
+- ✅ 诊断按钮（完整系统检查）
+- ✅ API 端点：/claude-collector/status, /diagnose, /collect
 
 ### Phase 2 (2026-12-22)
 - ✅ 增强 token 验证：检测 API 返回的计数不一致
