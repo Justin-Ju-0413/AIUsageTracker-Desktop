@@ -1715,6 +1715,78 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True}, 202)
         return self._json({"error": "当前无法执行同步操作。"}, 409)
 
+    def claude_collector_get(self, path):
+        """Handle GET requests for Claude collector API."""
+        import sys
+        import os
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from claude_collector import ClaudeCollector, CollectorConfig, DiagnosticReport
+        from claude_collector import CLAUDE_DIR, HISTORY_PATH
+
+        if path == "/claude-collector/status":
+            # Get collector status
+            try:
+                config = CollectorConfig()
+                diagnostic = DiagnosticReport(CLAUDE_DIR, HISTORY_PATH, config)
+                report = diagnostic.generate()
+
+                # Simplify for UI
+                status = {
+                    "enabled": config['enabled'],
+                    "claude_exists": report['claude_directory']['exists'],
+                    "projects_exists": report['claude_directory']['projects_exists'],
+                    "history_writable": report['history_file']['writable'],
+                    "total_files": report['session_files']['total_files'],
+                    "total_size_mb": report['session_files']['total_size_mb'],
+                    "newest_session": report['session_files']['newest_session'],
+                    "recommendations": report['recommendations'],
+                }
+                return self._json(status)
+            except Exception as e:
+                return self._json({"error": f"获取状态失败: {str(e)}"}, 500)
+
+        if path == "/claude-collector/diagnose":
+            # Full diagnostic report
+            try:
+                config = CollectorConfig()
+                diagnostic = DiagnosticReport(CLAUDE_DIR, HISTORY_PATH, config)
+                report = diagnostic.generate()
+                return self._json(report)
+            except Exception as e:
+                return self._json({"error": f"诊断失败: {str(e)}"}, 500)
+
+        return self._json({"error": "找不到接口。"}, 404)
+
+    def claude_collector_post(self, path):
+        """Handle POST requests for Claude collector API."""
+        import sys
+        import os
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from claude_collector import ClaudeCollector, CollectorConfig
+        from claude_collector import CLAUDE_DIR, HISTORY_PATH
+
+        if path == "/claude-collector/collect":
+            # Run collection
+            try:
+                config = CollectorConfig()
+                if not config['enabled']:
+                    return self._json({"error": "采集器已在配置中禁用。"}, 403)
+
+                collector = ClaudeCollector(CLAUDE_DIR, HISTORY_PATH, config, dry_run=False)
+                result = collector.run()
+
+                return self._json({
+                    "ok": True,
+                    "files_processed": result['files_processed'],
+                    "files_skipped": result.get('files_skipped', 0),
+                    "tokens_collected": result['tokens_collected'],
+                    "errors": result['errors'][:5] if result['errors'] else [],  # First 5 errors
+                }, 200)
+            except Exception as e:
+                return self._json({"error": f"采集失败: {str(e)}"}, 500)
+
+        return self._json({"error": "找不到接口。"}, 404)
+
     def do_POST(self):  # noqa: N802
         updates = getattr(self.server, "updates", None)
         path = self.path
@@ -1724,6 +1796,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.library_request(path, write=True)
         if path.startswith("/sync/"):
             return self.sync_post(path)
+        if path.startswith("/claude-collector/"):
+            return self.claude_collector_post(path)
         if updates is None or not path.startswith("/updates/"):
             return self._json({"error": "找不到更新接口。"}, 404)
         if path == "/updates/internal/stop":
@@ -1763,6 +1837,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.update_get(path)
         if path.startswith("/sync/"):
             return self.sync_get(path, query)
+        if path.startswith("/claude-collector/"):
+            return self.claude_collector_get(path)
         if not self.window_controls and path in {"/move", "/pin", "/close"}:
             return self._json({"error": "此会话未启用桌面窗口操作"}, status=403)
 

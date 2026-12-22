@@ -298,6 +298,30 @@ button.pie-key:hover {background:var(--wash)}
   .dates button{padding-inline:6px}#source-filter{max-width:40%}
   .scope-controls{gap:4px}.section-head{gap:4px}
 }
+/* Claude Collector Styles */
+.claude-info {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.claude-info dt {
+  color: var(--label);
+  font-weight: normal;
+}
+.claude-info dd {
+  margin: 0;
+  color: var(--text);
+}
+#claude-details summary {
+  cursor: pointer;
+  user-select: none;
+  padding: 4px 0;
+}
+#claude-details[open] summary {
+  margin-bottom: 4px;
+}
 </style>
 </head>
 <body>
@@ -460,6 +484,24 @@ button.pie-key:hover {background:var(--wash)}
         <label>采集时区<input id="prefs-zone" class="control" list="prefs-zones" autocomplete="off" maxlength="108"></label>
         <datalist id="prefs-zones"></datalist>
         <p class="minor">请与 Windows 和采集器使用的自然日保持一致。</p>
+      </div>
+      <div class="pref-group">
+        <strong>Claude Code 采集</strong>
+        <p class="minor" id="claude-status-text">检查中...</p>
+        <div class="panel-tools">
+          <button class="control" id="claude-collect">立即采集</button>
+          <button class="control" id="claude-diagnose">诊断</button>
+        </div>
+        <details id="claude-details" hidden>
+          <summary class="minor">采集详情</summary>
+          <dl class="claude-info">
+            <dt>会话文件:</dt><dd id="claude-files">-</dd>
+            <dt>总大小:</dt><dd id="claude-size">-</dd>
+            <dt>最新会话:</dt><dd id="claude-newest">-</dd>
+          </dl>
+        </details>
+        <p id="claude-result" class="panel-success" role="status" hidden></p>
+        <p id="claude-error" class="notice" role="alert" hidden></p>
       </div>
       <div class="line">
         <button class="back" id="prefs-reset">恢复启动配置</button>
@@ -1652,6 +1694,158 @@ function localPanel(entry, dialog, prefix) {
       });
     });
   }
+})();
+
+// Claude Code Collector UI
+(() => {
+  const statusText = byId('claude-status-text');
+  const details = byId('claude-details');
+  const collectBtn = byId('claude-collect');
+  const diagnoseBtn = byId('claude-diagnose');
+  const resultEl = byId('claude-result');
+  const errorEl = byId('claude-error');
+
+  let isCollecting = false;
+
+  async function updateStatus() {
+    try {
+      const response = await fetch('/claude-collector/status');
+      if (!response.ok) {
+        statusText.textContent = '无法获取状态';
+        return;
+      }
+
+      const status = await response.json();
+
+      if (!status.claude_exists) {
+        statusText.textContent = '未检测到 Claude Code（~/.claude 不存在）';
+        collectBtn.disabled = true;
+        return;
+      }
+
+      if (!status.projects_exists) {
+        statusText.textContent = 'Claude 目录存在但无 projects 文件夹';
+        collectBtn.disabled = true;
+        return;
+      }
+
+      const fileCount = status.total_files || 0;
+      const sizeMB = status.total_size_mb || 0;
+
+      if (fileCount === 0) {
+        statusText.textContent = '未找到会话文件';
+        collectBtn.disabled = false;
+      } else {
+        statusText.textContent = `就绪 · ${fileCount} 个会话 · ${sizeMB.toFixed(1)} MB`;
+        collectBtn.disabled = false;
+
+        // Show details
+        details.hidden = false;
+        byId('claude-files').textContent = fileCount;
+        byId('claude-size').textContent = sizeMB.toFixed(2) + ' MB';
+        byId('claude-newest').textContent = status.newest_session ?
+          new Date(status.newest_session).toLocaleString('zh-CN') : '-';
+      }
+
+      if (status.recommendations && status.recommendations.length > 0) {
+        statusText.textContent += ' · ' + status.recommendations[0];
+      }
+    } catch (error) {
+      statusText.textContent = '状态检查失败: ' + error.message;
+    }
+  }
+
+  collectBtn.addEventListener('click', async () => {
+    if (isCollecting) return;
+    isCollecting = true;
+    collectBtn.disabled = true;
+    collectBtn.textContent = '采集中...';
+    resultEl.hidden = true;
+    errorEl.hidden = true;
+
+    try {
+      const response = await fetch('/claude-collector/collect', { method: 'POST' });
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error || '采集失败');
+      }
+
+      resultEl.textContent = `成功采集 ${showNumber(result.tokens_collected)} tokens（${result.files_processed} 个文件` +
+        (result.files_skipped ? `，跳过 ${result.files_skipped} 个未修改文件` : '') + '）';
+      resultEl.hidden = false;
+
+      if (result.errors && result.errors.length > 0) {
+        errorEl.textContent = '部分文件出错: ' + result.errors.join('; ');
+        errorEl.hidden = false;
+      }
+
+      // Refresh main data
+      setTimeout(() => refresh(), 500);
+    } catch (error) {
+      errorEl.textContent = error.message;
+      errorEl.hidden = false;
+    } finally {
+      isCollecting = false;
+      collectBtn.disabled = false;
+      collectBtn.textContent = '立即采集';
+      await updateStatus();
+    }
+  });
+
+  diagnoseBtn.addEventListener('click', async () => {
+    diagnoseBtn.disabled = true;
+    diagnoseBtn.textContent = '诊断中...';
+    errorEl.hidden = true;
+
+    try {
+      const response = await fetch('/claude-collector/diagnose');
+      const report = await response.json();
+
+      if (!response.ok) {
+        throw new Error(report.error || '诊断失败');
+      }
+
+      // Format diagnostic report
+      let text = 'Claude Code 采集诊断:\n\n';
+      text += `Claude 目录: ${report.claude_directory.path}\n`;
+      text += `  存在: ${report.claude_directory.exists ? '是' : '否'}\n`;
+      text += `  Projects: ${report.claude_directory.projects_exists ? '是' : '否'}\n\n`;
+      text += `History 文件: ${report.history_file.path}\n`;
+      text += `  存在: ${report.history_file.exists ? '是' : '否'}\n`;
+      text += `  可写: ${report.history_file.writable ? '是' : '否'}\n`;
+      text += `  大小: ${(report.history_file.size / 1024 / 1024).toFixed(2)} MB\n\n`;
+      text += `会话文件:\n`;
+      text += `  总数: ${report.session_files.total_files}\n`;
+      text += `  大小: ${report.session_files.total_size_mb.toFixed(2)} MB\n`;
+
+      if (report.recommendations.length > 0) {
+        text += `\n建议:\n${report.recommendations.map(r => '  · ' + r).join('\n')}`;
+      }
+
+      alert(text);
+    } catch (error) {
+      errorEl.textContent = '诊断失败: ' + error.message;
+      errorEl.hidden = false;
+    } finally {
+      diagnoseBtn.disabled = false;
+      diagnoseBtn.textContent = '诊断';
+    }
+  });
+
+  // Initialize when settings panel opens
+  const settingsEntry = byId('settings-entry');
+  const observer = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      if (mutation.attributeName === 'aria-expanded') {
+        const expanded = settingsEntry.getAttribute('aria-expanded') === 'true';
+        if (expanded) {
+          updateStatus();
+        }
+      }
+    }
+  });
+  observer.observe(settingsEntry, { attributes: true });
 })();
 
 (() => {
