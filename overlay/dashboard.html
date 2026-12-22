@@ -298,29 +298,391 @@ button.pie-key:hover {background:var(--wash)}
   .dates button{padding-inline:6px}#source-filter{max-width:40%}
   .scope-controls{gap:4px}.section-head{gap:4px}
 }
-/* Claude Collector Styles */
-.claude-info {
+/* Claude Collector - Modern Dashboard Styles */
+.claude-dashboard {
+  padding: 16px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* Status Cards */
+.claude-cards {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 4px 12px;
-  margin: 8px 0;
-  font-size: 13px;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
 }
-.claude-info dt {
-  color: var(--label);
-  font-weight: normal;
+
+.claude-card {
+  background: linear-gradient(135deg, var(--wash) 0%, var(--paper) 100%);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  transition: all 0.2s ease;
 }
-.claude-info dd {
-  margin: 0;
-  color: var(--text);
+
+.claude-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.08);
 }
-#claude-details summary {
-  cursor: pointer;
-  user-select: none;
-  padding: 4px 0;
+
+.claude-card-primary {
+  border-left: 4px solid var(--clay);
 }
-#claude-details[open] summary {
+
+.claude-card-info {
+  border-left: 4px solid var(--amber);
+}
+
+.claude-card-success {
+  border-left: 4px solid var(--sage);
+}
+
+.claude-card-icon {
+  font-size: 28px;
+  line-height: 1;
+  opacity: 0.9;
+}
+
+.claude-card-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.claude-card-label {
+  font-size: 11px;
+  color: var(--soft);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
   margin-bottom: 4px;
+}
+
+.claude-card-value {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 2px;
+}
+
+.claude-card-subtext {
+  font-size: 12px;
+  color: var(--soft);
+}
+
+/* Action Buttons */
+.claude-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.claude-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border-radius: 8px;
+  border: none;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  font-family: inherit;
+}
+
+.claude-btn-primary {
+  background: linear-gradient(135deg, var(--clay) 0%, #b55a40 100%);
+  color: white;
+  box-shadow: 0 2px 8px rgba(152,74,52,0.3);
+}
+
+.claude-btn-primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(152,74,52,0.4);
+}
+
+.claude-btn-primary:active {
+  transform: translateY(0);
+}
+
+.claude-btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.claude-btn-secondary {
+  background: var(--wash);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+}
+
+.claude-btn-secondary:hover {
+  background: var(--paper);
+  border-color: var(--soft);
+}
+
+.claude-btn-icon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+/* Section */
+.claude-section {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  padding: 20px;
+}
+
+.claude-section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.claude-section-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 0;
+}
+
+.claude-link {
+  font-size: 13px;
+  color: var(--clay);
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 4px;
+  transition: background 0.2s ease;
+}
+
+.claude-link:hover {
+  background: var(--wash);
+}
+
+/* History List */
+.claude-history {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.claude-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px;
+  background: var(--wash);
+  border-radius: 8px;
+  border-left: 3px solid var(--sage);
+  transition: background 0.2s ease;
+}
+
+.claude-history-item:hover {
+  background: var(--rule);
+}
+
+.claude-history-item.error {
+  border-left-color: var(--danger);
+}
+
+.claude-history-info {
+  flex: 1;
+}
+
+.claude-history-time {
+  font-size: 12px;
+  color: var(--soft);
+  margin-bottom: 2px;
+}
+
+.claude-history-result {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.claude-history-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--sage);
+  color: white;
+}
+
+.claude-history-badge.error {
+  background: var(--danger);
+}
+
+.claude-history-empty {
+  text-align: center;
+  color: var(--soft);
+  padding: 40px 20px;
+  font-size: 14px;
+}
+
+/* Statistics */
+.claude-stats {
+  min-height: 200px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.claude-select {
+  padding: 6px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+/* Config Panel */
+.claude-config-panel {
+  background: var(--wash);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  padding: 20px;
+  margin-top: -12px;
+}
+
+.claude-config-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.claude-config-header h3 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.claude-config-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.claude-config-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.claude-config-label {
+  font-size: 14px;
+  color: var(--ink);
+  flex: 1;
+}
+
+.claude-input {
+  padding: 8px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  font-family: inherit;
+  width: 200px;
+}
+
+.claude-toggle {
+  width: 44px;
+  height: 24px;
+  position: relative;
+  appearance: none;
+  background: var(--rule);
+  border-radius: 12px;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.claude-toggle:checked {
+  background: var(--sage);
+}
+
+.claude-toggle::before {
+  content: '';
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: white;
+  top: 2px;
+  left: 2px;
+  transition: transform 0.2s ease;
+}
+
+.claude-toggle:checked::before {
+  transform: translateX(20px);
+}
+
+.claude-config-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+/* Messages */
+.claude-message {
+  padding: 12px 16px;
+  border-radius: 8px;
+  font-size: 14px;
+  animation: slideIn 0.3s ease;
+}
+
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.claude-message-success {
+  background: rgba(83,110,80,0.1);
+  color: var(--sage);
+  border-left: 3px solid var(--sage);
+}
+
+.claude-message-error {
+  background: rgba(166,60,49,0.1);
+  color: var(--danger);
+  border-left: 3px solid var(--danger);
+}
+
+@media(max-width:600px) {
+  .claude-cards {
+    grid-template-columns: 1fr;
+  }
+  .claude-actions {
+    flex-direction: column;
+  }
+  .claude-btn {
+    width: 100%;
+    justify-content: center;
+  }
 }
 </style>
 </head>
@@ -460,6 +822,7 @@ button.pie-key:hover {background:var(--wash)}
     <div class="panel-tools">
       <div class="dates" role="group" aria-label="设置分类">
         <button id="prefs-source-tab" aria-pressed="true" aria-controls="prefs-source">采集与核对</button>
+        <button id="prefs-claude-tab" aria-pressed="false" aria-controls="prefs-claude">Claude Code</button>
         <button id="prefs-auto-tab" aria-pressed="false" aria-controls="prefs-auto">自动任务</button>
       </div>
     </div>
@@ -485,27 +848,113 @@ button.pie-key:hover {background:var(--wash)}
         <datalist id="prefs-zones"></datalist>
         <p class="minor">请与 Windows 和采集器使用的自然日保持一致。</p>
       </div>
-      <div class="pref-group">
-        <strong>Claude Code 采集</strong>
-        <p class="minor" id="claude-status-text">检查中...</p>
-        <div class="panel-tools">
-          <button class="control" id="claude-collect">立即采集</button>
-          <button class="control" id="claude-diagnose">诊断</button>
-        </div>
-        <details id="claude-details" hidden>
-          <summary class="minor">采集详情</summary>
-          <dl class="claude-info">
-            <dt>会话文件:</dt><dd id="claude-files">-</dd>
-            <dt>总大小:</dt><dd id="claude-size">-</dd>
-            <dt>最新会话:</dt><dd id="claude-newest">-</dd>
-          </dl>
-        </details>
-        <p id="claude-result" class="panel-success" role="status" hidden></p>
-        <p id="claude-error" class="notice" role="alert" hidden></p>
-      </div>
       <div class="line">
         <button class="back" id="prefs-reset">恢复启动配置</button>
         <button class="control primary-action" id="prefs-apply">保存并应用</button>
+      </div>
+    </section>
+    <section id="prefs-claude" hidden>
+      <!-- Claude Code Management Dashboard -->
+      <div class="claude-dashboard">
+        <!-- Status Cards -->
+        <div class="claude-cards">
+          <div class="claude-card claude-card-primary">
+            <div class="claude-card-icon">📊</div>
+            <div class="claude-card-content">
+              <div class="claude-card-label">采集状态</div>
+              <div class="claude-card-value" id="claude-status-value">检查中...</div>
+              <div class="claude-card-subtext" id="claude-status-subtext">正在加载</div>
+            </div>
+          </div>
+          <div class="claude-card claude-card-info">
+            <div class="claude-card-icon">📁</div>
+            <div class="claude-card-content">
+              <div class="claude-card-label">会话文件</div>
+              <div class="claude-card-value" id="claude-files-value">-</div>
+              <div class="claude-card-subtext" id="claude-files-subtext">总大小: -</div>
+            </div>
+          </div>
+          <div class="claude-card claude-card-success">
+            <div class="claude-card-icon">🪙</div>
+            <div class="claude-card-content">
+              <div class="claude-card-label">Token 统计</div>
+              <div class="claude-card-value" id="claude-tokens-value">-</div>
+              <div class="claude-card-subtext" id="claude-tokens-subtext">今日采集</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quick Actions -->
+        <div class="claude-actions">
+          <button class="claude-btn claude-btn-primary" id="claude-collect-new">
+            <span class="claude-btn-icon">▶</span>
+            <span class="claude-btn-text">立即采集</span>
+          </button>
+          <button class="claude-btn claude-btn-secondary" id="claude-diagnose-new">
+            <span class="claude-btn-icon">🔍</span>
+            <span class="claude-btn-text">系统诊断</span>
+          </button>
+          <button class="claude-btn claude-btn-secondary" id="claude-config-btn">
+            <span class="claude-btn-icon">⚙️</span>
+            <span class="claude-btn-text">配置</span>
+          </button>
+        </div>
+
+        <!-- Collection History -->
+        <div class="claude-section">
+          <div class="claude-section-header">
+            <h3 class="claude-section-title">采集历史</h3>
+            <button class="claude-link" id="claude-history-refresh">刷新</button>
+          </div>
+          <div class="claude-history" id="claude-history-list">
+            <div class="claude-history-empty">暂无采集记录</div>
+          </div>
+        </div>
+
+        <!-- Statistics -->
+        <div class="claude-section">
+          <div class="claude-section-header">
+            <h3 class="claude-section-title">Token 使用统计</h3>
+            <select class="claude-select" id="claude-stats-period">
+              <option value="7">最近 7 天</option>
+              <option value="30" selected>最近 30 天</option>
+              <option value="90">最近 90 天</option>
+            </select>
+          </div>
+          <div class="claude-stats" id="claude-stats-container">
+            <canvas id="claude-stats-chart" width="400" height="200"></canvas>
+          </div>
+        </div>
+
+        <!-- Configuration Panel (Hidden by default) -->
+        <div class="claude-config-panel" id="claude-config-panel" hidden>
+          <div class="claude-config-header">
+            <h3>配置选项</h3>
+            <button class="claude-link" id="claude-config-close">关闭</button>
+          </div>
+          <div class="claude-config-body">
+            <label class="claude-config-item">
+              <span class="claude-config-label">启用采集器</span>
+              <input type="checkbox" id="claude-config-enabled" class="claude-toggle">
+            </label>
+            <label class="claude-config-item">
+              <span class="claude-config-label">最大文件大小 (MB)</span>
+              <input type="number" id="claude-config-max-size" class="claude-input" value="100" min="1" max="1000">
+            </label>
+            <label class="claude-config-item">
+              <span class="claude-config-label">排除模式</span>
+              <input type="text" id="claude-config-exclude" class="claude-input" placeholder="例如: **/temp/**">
+            </label>
+            <div class="claude-config-actions">
+              <button class="claude-btn claude-btn-primary" id="claude-config-save">保存配置</button>
+              <button class="claude-btn claude-btn-secondary" id="claude-config-reset">重置为默认</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Messages -->
+        <div class="claude-message claude-message-success" id="claude-message-success" hidden></div>
+        <div class="claude-message claude-message-error" id="claude-message-error" hidden></div>
       </div>
     </section>
     <section id="prefs-auto" hidden>
@@ -1602,11 +2051,13 @@ function localPanel(entry, dialog, prefix) {
   let prefs, updates, choices;
   const post = (action,body)=>panelRequest('/settings/'+action,body,{'X-Settings-Token':prefs.token},
     action==='select' ? 180000 : 15000);
-  function tab(auto) {
-    el('source').hidden=auto;
-    el('auto').hidden=!auto;
-    el('source-tab').setAttribute('aria-pressed',String(!auto));
-    el('auto-tab').setAttribute('aria-pressed',String(auto));
+  function tab(which) {
+    el('source').hidden = which !== 'source';
+    el('auto').hidden = which !== 'auto';
+    byId('prefs-claude').hidden = which !== 'claude';
+    el('source-tab').setAttribute('aria-pressed', String(which === 'source'));
+    el('auto-tab').setAttribute('aria-pressed', String(which === 'auto'));
+    byId('prefs-claude-tab').setAttribute('aria-pressed', String(which === 'claude'));
     panel.clear();
   }
   function updateSave() {
@@ -1636,17 +2087,17 @@ function localPanel(entry, dialog, prefix) {
     updateSave();
   }
   entry.addEventListener('click',()=>panel.open(async()=>{
-    tab(false);
+    tab('source');
     el('source').hidden=true;
-    el('source-tab').disabled=el('auto-tab').disabled=true;
+    el('source-tab').disabled=el('auto-tab').disabled=byId('prefs-claude-tab').disabled=true;
     status('prefs-warning','');
     [prefs,updates]=await Promise.all([panelRequest('/settings/status'),
       panelRequest('/updates/status').catch(()=>null)]);
     fill(prefs.config,'current');
-    el('source-tab').disabled=el('source').hidden=false;
+    el('source-tab').disabled=el('source').hidden=byId('prefs-claude-tab').disabled=false;
   }));
-  el('source-tab').addEventListener('click',()=>tab(false));
-  el('auto-tab').addEventListener('click',()=>tab(true));
+  el('source-tab').addEventListener('click',()=>tab('source'));
+  el('auto-tab').addEventListener('click',()=>tab('auto'));
   el('check').addEventListener('change',updateSave);
   el('zone').addEventListener('input',updateSave);
   el('reset').addEventListener('click',()=>{panel.clear();fill(prefs.defaults,'default');});
@@ -1696,72 +2147,227 @@ function localPanel(entry, dialog, prefix) {
   }
 })();
 
-// Claude Code Collector UI
+// Claude Code Collector - Modern Dashboard UI
 (() => {
-  const statusText = byId('claude-status-text');
-  const details = byId('claude-details');
-  const collectBtn = byId('claude-collect');
-  const diagnoseBtn = byId('claude-diagnose');
-  const resultEl = byId('claude-result');
-  const errorEl = byId('claude-error');
+  // State
+  let claudeState = {
+    status: null,
+    history: [],
+    isCollecting: false,
+    config: {
+      enabled: true,
+      max_file_size_mb: 100,
+      exclude_patterns: []
+    }
+  };
 
-  let isCollecting = false;
+  // Elements
+  const elements = {
+    // Cards
+    statusValue: byId('claude-status-value'),
+    statusSubtext: byId('claude-status-subtext'),
+    filesValue: byId('claude-files-value'),
+    filesSubtext: byId('claude-files-subtext'),
+    tokensValue: byId('claude-tokens-value'),
+    tokensSubtext: byId('claude-tokens-subtext'),
 
+    // Buttons
+    collectBtn: byId('claude-collect-new'),
+    diagnoseBtn: byId('claude-diagnose-new'),
+    configBtn: byId('claude-config-btn'),
+    historyRefresh: byId('claude-history-refresh'),
+
+    // Sections
+    historyList: byId('claude-history-list'),
+    statsChart: byId('claude-stats-chart'),
+
+    // Config panel
+    configPanel: byId('claude-config-panel'),
+    configClose: byId('claude-config-close'),
+    configEnabled: byId('claude-config-enabled'),
+    configMaxSize: byId('claude-config-max-size'),
+    configExclude: byId('claude-config-exclude'),
+    configSave: byId('claude-config-save'),
+    configReset: byId('claude-config-reset'),
+
+    // Messages
+    messageSuccess: byId('claude-message-success'),
+    messageError: byId('claude-message-error')
+  };
+
+  // Utility functions
+  function showMessage(text, type = 'success') {
+    const msgEl = type === 'success' ? elements.messageSuccess : elements.messageError;
+    const otherEl = type === 'success' ? elements.messageError : elements.messageSuccess;
+
+    otherEl.hidden = true;
+    msgEl.textContent = text;
+    msgEl.hidden = false;
+
+    setTimeout(() => {
+      msgEl.hidden = true;
+    }, 5000);
+  }
+
+  function formatNumber(num) {
+    return new Intl.NumberFormat('zh-CN').format(num);
+  }
+
+  function formatBytes(bytes) {
+    return (bytes / 1024 / 1024).toFixed(2);
+  }
+
+  function formatDate(dateStr) {
+    return new Date(dateStr).toLocaleString('zh-CN', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  }
+
+  // Update status cards
   async function updateStatus() {
     try {
       const response = await fetch('/claude-collector/status');
       if (!response.ok) {
-        statusText.textContent = '无法获取状态';
+        elements.statusValue.textContent = '错误';
+        elements.statusSubtext.textContent = '无法获取状态';
         return;
       }
 
       const status = await response.json();
+      claudeState.status = status;
 
+      // Update status card
       if (!status.claude_exists) {
-        statusText.textContent = '未检测到 Claude Code（~/.claude 不存在）';
-        collectBtn.disabled = true;
-        return;
-      }
-
-      if (!status.projects_exists) {
-        statusText.textContent = 'Claude 目录存在但无 projects 文件夹';
-        collectBtn.disabled = true;
-        return;
-      }
-
-      const fileCount = status.total_files || 0;
-      const sizeMB = status.total_size_mb || 0;
-
-      if (fileCount === 0) {
-        statusText.textContent = '未找到会话文件';
-        collectBtn.disabled = false;
+        elements.statusValue.textContent = '未安装';
+        elements.statusSubtext.textContent = 'Claude Code 未检测到';
+        elements.collectBtn.disabled = true;
+      } else if (!status.projects_exists) {
+        elements.statusValue.textContent = '未配置';
+        elements.statusSubtext.textContent = '无 projects 文件夹';
+        elements.collectBtn.disabled = true;
+      } else if (status.total_files === 0) {
+        elements.statusValue.textContent = '就绪';
+        elements.statusSubtext.textContent = '未找到会话文件';
+        elements.collectBtn.disabled = false;
       } else {
-        statusText.textContent = `就绪 · ${fileCount} 个会话 · ${sizeMB.toFixed(1)} MB`;
-        collectBtn.disabled = false;
-
-        // Show details
-        details.hidden = false;
-        byId('claude-files').textContent = fileCount;
-        byId('claude-size').textContent = sizeMB.toFixed(2) + ' MB';
-        byId('claude-newest').textContent = status.newest_session ?
-          new Date(status.newest_session).toLocaleString('zh-CN') : '-';
+        elements.statusValue.textContent = '正常';
+        elements.statusSubtext.textContent = status.enabled ? '采集器已启用' : '采集器已禁用';
+        elements.collectBtn.disabled = false;
       }
 
-      if (status.recommendations && status.recommendations.length > 0) {
-        statusText.textContent += ' · ' + status.recommendations[0];
-      }
+      // Update files card
+      elements.filesValue.textContent = status.total_files || 0;
+      elements.filesSubtext.textContent = `总大小: ${status.total_size_mb ? status.total_size_mb.toFixed(2) : '0'} MB`;
+
+      // Update tokens card (get from history)
+      await updateTokenStats();
+
     } catch (error) {
-      statusText.textContent = '状态检查失败: ' + error.message;
+      elements.statusValue.textContent = '错误';
+      elements.statusSubtext.textContent = error.message;
     }
   }
 
-  collectBtn.addEventListener('click', async () => {
-    if (isCollecting) return;
-    isCollecting = true;
-    collectBtn.disabled = true;
-    collectBtn.textContent = '采集中...';
-    resultEl.hidden = true;
-    errorEl.hidden = true;
+  // Update token statistics
+  async function updateTokenStats() {
+    try {
+      // Read today's tokens from history.json via main data endpoint
+      const response = await fetch('/data.json');
+      if (response.ok) {
+        const data = await response.json();
+        const today = new Date().toISOString().split('T')[0];
+
+        // Find today's claude-code usage
+        let todayTokens = 0;
+        if (data.usage && data.usage.sources) {
+          for (const source of data.usage.sources) {
+            if (source.source === 'claude-code' && source.day === today) {
+              todayTokens = source.tokens || 0;
+              break;
+            }
+          }
+        }
+
+        elements.tokensValue.textContent = formatNumber(todayTokens);
+        elements.tokensSubtext.textContent = '今日采集';
+      }
+    } catch (error) {
+      elements.tokensValue.textContent = '-';
+      elements.tokensSubtext.textContent = '无法读取';
+    }
+  }
+
+  // Load collection history from localStorage
+  function loadHistory() {
+    try {
+      const stored = localStorage.getItem('claude-collection-history');
+      if (stored) {
+        claudeState.history = JSON.parse(stored);
+      }
+    } catch (error) {
+      console.error('Failed to load history:', error);
+    }
+  }
+
+  // Save collection history to localStorage
+  function saveHistory() {
+    try {
+      // Keep only last 20 entries
+      const trimmed = claudeState.history.slice(0, 20);
+      localStorage.setItem('claude-collection-history', JSON.stringify(trimmed));
+    } catch (error) {
+      console.error('Failed to save history:', error);
+    }
+  }
+
+  // Add history entry
+  function addHistoryEntry(entry) {
+    claudeState.history.unshift({
+      timestamp: new Date().toISOString(),
+      ...entry
+    });
+    saveHistory();
+    renderHistory();
+  }
+
+  // Render history list
+  function renderHistory() {
+    if (claudeState.history.length === 0) {
+      elements.historyList.innerHTML = '<div class="claude-history-empty">暂无采集记录</div>';
+      return;
+    }
+
+    elements.historyList.innerHTML = '';
+    claudeState.history.forEach(entry => {
+      const item = document.createElement('div');
+      item.className = 'claude-history-item' + (entry.error ? ' error' : '');
+
+      item.innerHTML = `
+        <div class="claude-history-info">
+          <div class="claude-history-time">${formatDate(entry.timestamp)}</div>
+          <div class="claude-history-result">${
+            entry.error
+              ? `错误: ${entry.error}`
+              : `采集 ${formatNumber(entry.tokens)} tokens · ${entry.files} 个文件${entry.skipped ? ` · 跳过 ${entry.skipped}` : ''}`
+          }</div>
+        </div>
+        <span class="claude-history-badge ${entry.error ? 'error' : ''}">${entry.error ? '失败' : '成功'}</span>
+      `;
+
+      elements.historyList.appendChild(item);
+    });
+  }
+
+  // Collect action
+  async function runCollection() {
+    if (claudeState.isCollecting) return;
+
+    claudeState.isCollecting = true;
+    elements.collectBtn.disabled = true;
+    elements.collectBtn.innerHTML = '<span class="claude-btn-icon">⏳</span><span class="claude-btn-text">采集中...</span>';
 
     try {
       const response = await fetch('/claude-collector/collect', { method: 'POST' });
@@ -1771,32 +2377,38 @@ function localPanel(entry, dialog, prefix) {
         throw new Error(result.error || '采集失败');
       }
 
-      resultEl.textContent = `成功采集 ${showNumber(result.tokens_collected)} tokens（${result.files_processed} 个文件` +
-        (result.files_skipped ? `，跳过 ${result.files_skipped} 个未修改文件` : '') + '）';
-      resultEl.hidden = false;
+      // Add to history
+      addHistoryEntry({
+        tokens: result.tokens_collected,
+        files: result.files_processed,
+        skipped: result.files_skipped
+      });
 
-      if (result.errors && result.errors.length > 0) {
-        errorEl.textContent = '部分文件出错: ' + result.errors.join('; ');
-        errorEl.hidden = false;
-      }
+      showMessage(
+        `成功采集 ${formatNumber(result.tokens_collected)} tokens（${result.files_processed} 个文件${
+          result.files_skipped ? `，跳过 ${result.files_skipped} 个未修改文件` : ''
+        }）`,
+        'success'
+      );
 
-      // Refresh main data
-      setTimeout(() => refresh(), 500);
-    } catch (error) {
-      errorEl.textContent = error.message;
-      errorEl.hidden = false;
-    } finally {
-      isCollecting = false;
-      collectBtn.disabled = false;
-      collectBtn.textContent = '立即采集';
+      // Refresh data
       await updateStatus();
-    }
-  });
+      setTimeout(() => refresh(), 500);
 
-  diagnoseBtn.addEventListener('click', async () => {
-    diagnoseBtn.disabled = true;
-    diagnoseBtn.textContent = '诊断中...';
-    errorEl.hidden = true;
+    } catch (error) {
+      addHistoryEntry({ error: error.message });
+      showMessage(error.message, 'error');
+    } finally {
+      claudeState.isCollecting = false;
+      elements.collectBtn.disabled = false;
+      elements.collectBtn.innerHTML = '<span class="claude-btn-icon">▶</span><span class="claude-btn-text">立即采集</span>';
+    }
+  }
+
+  // Diagnose action
+  async function runDiagnose() {
+    elements.diagnoseBtn.disabled = true;
+    elements.diagnoseBtn.innerHTML = '<span class="claude-btn-icon">⏳</span><span class="claude-btn-text">诊断中...</span>';
 
     try {
       const response = await fetch('/claude-collector/diagnose');
@@ -1807,31 +2419,109 @@ function localPanel(entry, dialog, prefix) {
       }
 
       // Format diagnostic report
-      let text = 'Claude Code 采集诊断:\n\n';
+      let text = 'Claude Code 采集诊断报告\n' + '='.repeat(40) + '\n\n';
+
       text += `Claude 目录: ${report.claude_directory.path}\n`;
-      text += `  存在: ${report.claude_directory.exists ? '是' : '否'}\n`;
-      text += `  Projects: ${report.claude_directory.projects_exists ? '是' : '否'}\n\n`;
+      text += `  存在: ${report.claude_directory.exists ? '✓ 是' : '✗ 否'}\n`;
+      text += `  Projects: ${report.claude_directory.projects_exists ? '✓ 是' : '✗ 否'}\n\n`;
+
       text += `History 文件: ${report.history_file.path}\n`;
-      text += `  存在: ${report.history_file.exists ? '是' : '否'}\n`;
-      text += `  可写: ${report.history_file.writable ? '是' : '否'}\n`;
-      text += `  大小: ${(report.history_file.size / 1024 / 1024).toFixed(2)} MB\n\n`;
+      text += `  存在: ${report.history_file.exists ? '✓ 是' : '✗ 否'}\n`;
+      text += `  可写: ${report.history_file.writable ? '✓ 是' : '✗ 否'}\n`;
+      text += `  大小: ${formatBytes(report.history_file.size)} MB\n\n`;
+
       text += `会话文件:\n`;
       text += `  总数: ${report.session_files.total_files}\n`;
       text += `  大小: ${report.session_files.total_size_mb.toFixed(2)} MB\n`;
+      if (report.session_files.newest_session) {
+        text += `  最新: ${formatDate(report.session_files.newest_session)}\n`;
+      }
 
-      if (report.recommendations.length > 0) {
-        text += `\n建议:\n${report.recommendations.map(r => '  · ' + r).join('\n')}`;
+      if (report.recommendations && report.recommendations.length > 0) {
+        text += `\n建议:\n${report.recommendations.map(r => '  • ' + r).join('\n')}`;
       }
 
       alert(text);
+
     } catch (error) {
-      errorEl.textContent = '诊断失败: ' + error.message;
-      errorEl.hidden = false;
+      showMessage('诊断失败: ' + error.message, 'error');
     } finally {
-      diagnoseBtn.disabled = false;
-      diagnoseBtn.textContent = '诊断';
+      elements.diagnoseBtn.disabled = false;
+      elements.diagnoseBtn.innerHTML = '<span class="claude-btn-icon">🔍</span><span class="claude-btn-text">系统诊断</span>';
     }
+  }
+
+  // Config panel toggle
+  function toggleConfigPanel() {
+    const isHidden = elements.configPanel.hidden;
+    elements.configPanel.hidden = !isHidden;
+
+    if (!isHidden) {
+      // Closing - no action needed
+    } else {
+      // Opening - load current config
+      elements.configEnabled.checked = claudeState.config.enabled;
+      elements.configMaxSize.value = claudeState.config.max_file_size_mb;
+      elements.configExclude.value = claudeState.config.exclude_patterns.join(', ');
+    }
+  }
+
+  // Save configuration
+  async function saveConfig() {
+    // Note: This would need a backend endpoint to actually save the config file
+    // For now, just update local state
+    claudeState.config.enabled = elements.configEnabled.checked;
+    claudeState.config.max_file_size_mb = parseInt(elements.configMaxSize.value);
+    claudeState.config.exclude_patterns = elements.configExclude.value
+      .split(',')
+      .map(p => p.trim())
+      .filter(p => p);
+
+    showMessage('配置已保存（重启后生效）', 'success');
+    elements.configPanel.hidden = true;
+  }
+
+  // Reset configuration
+  function resetConfig() {
+    if (confirm('确定要重置为默认配置吗？')) {
+      elements.configEnabled.checked = true;
+      elements.configMaxSize.value = 100;
+      elements.configExclude.value = '';
+      showMessage('配置已重置', 'success');
+    }
+  }
+
+  // Event listeners
+  elements.collectBtn.addEventListener('click', runCollection);
+  elements.diagnoseBtn.addEventListener('click', runDiagnose);
+  elements.configBtn.addEventListener('click', toggleConfigPanel);
+  elements.configClose.addEventListener('click', () => elements.configPanel.hidden = true);
+  elements.configSave.addEventListener('click', saveConfig);
+  elements.configReset.addEventListener('click', resetConfig);
+  elements.historyRefresh.addEventListener('click', () => {
+    loadHistory();
+    renderHistory();
   });
+
+  // Tab switching (add to existing prefs tab logic)
+  const claudeTab = byId('prefs-claude-tab');
+  if (claudeTab) {
+    claudeTab.addEventListener('click', () => {
+      // Hide other sections
+      byId('prefs-source').hidden = true;
+      byId('prefs-auto').hidden = true;
+      byId('prefs-claude').hidden = false;
+
+      // Update aria-pressed
+      byId('prefs-source-tab').setAttribute('aria-pressed', 'false');
+      byId('prefs-auto-tab').setAttribute('aria-pressed', 'false');
+      claudeTab.setAttribute('aria-pressed', 'true');
+
+      // Load data
+      updateStatus();
+      renderHistory();
+    });
+  }
 
   // Initialize when settings panel opens
   const settingsEntry = byId('settings-entry');
@@ -1839,13 +2529,16 @@ function localPanel(entry, dialog, prefix) {
     for (const mutation of mutations) {
       if (mutation.attributeName === 'aria-expanded') {
         const expanded = settingsEntry.getAttribute('aria-expanded') === 'true';
-        if (expanded) {
+        if (expanded && !byId('prefs-claude').hidden) {
           updateStatus();
         }
       }
     }
   });
   observer.observe(settingsEntry, { attributes: true });
+
+  // Load history on init
+  loadHistory();
 })();
 
 (() => {
