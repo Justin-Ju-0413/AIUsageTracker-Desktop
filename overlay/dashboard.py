@@ -1715,13 +1715,27 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True}, 202)
         return self._json({"error": "当前无法执行同步操作。"}, 409)
 
+    @staticmethod
+    def claude_config_view(config):
+        """Collector settings the panel may read and edit."""
+        return {
+            "enabled": config["enabled"],
+            "max_file_size_mb": config["max_file_size_mb"],
+            "exclude_patterns": config["exclude_patterns"],
+            "daemon_enabled": config["daemon_enabled"],
+            "daemon_debounce_seconds": config["daemon_debounce_seconds"],
+            "daemon_poll_seconds": config["daemon_poll_seconds"],
+            "daemon_interval_seconds": config["daemon_interval_seconds"],
+        }
+
     def claude_collector_get(self, path):
         """Handle GET requests for Claude collector API."""
         import sys
         import os
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        from claude_collector import ClaudeCollector, CollectorConfig, DiagnosticReport
+        from claude_collector import CollectorConfig, DiagnosticReport
         from claude_collector import CLAUDE_DIR, HISTORY_PATH
+        import claude_daemon
 
         if path == "/claude-collector/status":
             # Get collector status
@@ -1740,6 +1754,8 @@ class Handler(BaseHTTPRequestHandler):
                     "total_size_mb": report['session_files']['total_size_mb'],
                     "newest_session": report['session_files']['newest_session'],
                     "recommendations": report['recommendations'],
+                    "config": self.claude_config_view(config),
+                    "daemon": claude_daemon.read_status(),
                 }
                 return self._json(status)
             except Exception as e:
@@ -1751,14 +1767,91 @@ class Handler(BaseHTTPRequestHandler):
                 config = CollectorConfig()
                 diagnostic = DiagnosticReport(CLAUDE_DIR, HISTORY_PATH, config)
                 report = diagnostic.generate()
+                report["daemon"] = claude_daemon.read_status()
                 return self._json(report)
             except Exception as e:
                 return self._json({"error": f"诊断失败: {str(e)}"}, 500)
 
         return self._json({"error": "找不到接口。"}, 404)
 
+    def start_claude_daemon(self):
+        """Spawn the background watcher detached; True when a new process started."""
+        import claude_daemon
+
+        try:
+            claude_daemon._stop_path().unlink()
+        except OSError:
+            pass
+        if claude_daemon.daemon_running():
+            return False
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude_daemon.py")
+        flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
+        subprocess.Popen(
+            [sys.executable, script, "--managed"],
+            cwd=os.path.dirname(script), creationflags=flags, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+        )
+        return True
+
+    def stop_claude_daemon(self):
+        """Ask a running background watcher to exit; True when a stop was requested."""
+        import claude_daemon
+
+        if not claude_daemon.daemon_running():
+            return False
+        claude_daemon.request_stop()
+        return True
+
+    def claude_collector_admin(self, path):
+        """Settings and watcher control; requires the desktop settings token."""
+        settings = getattr(self.server, "preferences", None)
+        if settings is None or settings.path is None or not settings.allowed(self, True):
+            return self._json({"error": "设置请求来源无效或设置已变化，请重新打开设置。"}, 403)
+        import sys
+        import os
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from claude_collector import CollectorConfig
+        import claude_daemon
+
+        try:
+            payload = self.action_payload()
+        except (UnicodeError, ValueError):
+            return self._json({"error": "请求格式无效。"}, 400)
+
+        if path == "/claude-collector/config":
+            if payload.keys() - {"enabled", "max_file_size_mb", "exclude_patterns"}:
+                return self._json({"error": "请求格式无效。"}, 400)
+            try:
+                config = CollectorConfig()
+                if not config.update(payload):
+                    return self._json({"error": "无法保存配置，请检查文件权限。"}, 503)
+            except ValueError as error:
+                return self._json({"error": f"配置无效: {error}"}, 400)
+            return self._json({"ok": True, "config": self.claude_config_view(config),
+                               "daemon": claude_daemon.read_status()})
+
+        if path == "/claude-collector/daemon":
+            if payload.keys() != {"enabled"} or type(payload["enabled"]) is not bool:
+                return self._json({"error": "请求格式无效。"}, 400)
+            try:
+                config = CollectorConfig()
+                if not config.update({"daemon_enabled": payload["enabled"]}):
+                    return self._json({"error": "无法保存配置，请检查文件权限。"}, 503)
+                if payload["enabled"]:
+                    self.start_claude_daemon()
+                else:
+                    self.stop_claude_daemon()
+            except (OSError, ValueError) as error:
+                return self._json({"error": f"无法启动后台守护: {error}"}, 500)
+            return self._json({"ok": True, "config": self.claude_config_view(config),
+                               "daemon": claude_daemon.read_status()})
+
+        return self._json({"error": "找不到接口。"}, 404)
+
     def claude_collector_post(self, path):
         """Handle POST requests for Claude collector API."""
+        if path in ("/claude-collector/config", "/claude-collector/daemon"):
+            return self.claude_collector_admin(path)
         import sys
         import os
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

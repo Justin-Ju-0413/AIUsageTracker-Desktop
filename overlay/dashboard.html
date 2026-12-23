@@ -641,6 +641,54 @@ button.pie-key:hover {background:var(--wash)}
   margin-top: 8px;
 }
 
+/* Background watcher */
+.claude-daemon-info {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--soft);
+}
+
+.claude-daemon-info strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.claude-daemon-info.error {
+  color: var(--danger);
+}
+
+.claude-daemon-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--soft);
+}
+
+.claude-daemon-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.claude-daemon-state {
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.claude-daemon-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--rule);
+  vertical-align: middle;
+}
+
+.claude-daemon-dot.on {
+  background: var(--sage);
+}
+
 /* Messages */
 .claude-message {
   padding: 12px 16px;
@@ -898,6 +946,19 @@ button.pie-key:hover {background:var(--wash)}
             <span class="claude-btn-icon">⚙️</span>
             <span class="claude-btn-text">配置</span>
           </button>
+        </div>
+
+        <!-- Background Watcher -->
+        <div class="claude-section claude-daemon" id="claude-daemon-section">
+          <div class="claude-section-header">
+            <h3 class="claude-section-title">后台守护</h3>
+            <label class="claude-daemon-switch">
+              <span class="claude-daemon-state" id="claude-daemon-state">未运行</span>
+              <input type="checkbox" id="claude-daemon-toggle" class="claude-toggle" aria-label="后台守护开关">
+            </label>
+          </div>
+          <div class="claude-daemon-info" id="claude-daemon-info">读取中...</div>
+          <p class="claude-daemon-hint">开启后监听会话日志变化，写入停止 5 秒后自动增量采集；应用启动时也会自动运行。</p>
         </div>
 
         <!-- Collection History -->
@@ -2181,6 +2242,11 @@ function localPanel(entry, dialog, prefix) {
     historyList: byId('claude-history-list'),
     statsChart: byId('claude-stats-chart'),
 
+    // Background watcher
+    daemonState: byId('claude-daemon-state'),
+    daemonToggle: byId('claude-daemon-toggle'),
+    daemonInfo: byId('claude-daemon-info'),
+
     // Config panel
     configPanel: byId('claude-config-panel'),
     configClose: byId('claude-config-close'),
@@ -2226,6 +2292,74 @@ function localPanel(entry, dialog, prefix) {
     });
   }
 
+  // Settings-token protected POST for collector config and watcher control
+  async function adminRequest(path, body) {
+    const statusResponse = await fetch('/settings/status', {cache: 'no-store'});
+    const settings = await statusResponse.json();
+    if (!statusResponse.ok) {
+      const error = new Error(settings.error || '无法读取本机设置');
+      error.userMessage = settings.error;
+      throw error;
+    }
+    return panelRequest(path, body, {'X-Settings-Token': settings.token});
+  }
+
+  function daemonInfoLine(label, value, extraClass) {
+    const line = document.createElement('div');
+    if (extraClass) line.className = extraClass;
+    const strong = document.createElement('strong');
+    strong.textContent = label + '：';
+    line.appendChild(strong);
+    line.appendChild(document.createTextNode(value));
+    return line;
+  }
+
+  // Render background watcher status
+  function renderDaemon(status) {
+    const daemon = (status && status.daemon) || {};
+    const config = (status && status.config) || claudeState.config;
+    const running = !!daemon.running;
+    const enabled = !!config.daemon_enabled;
+    elements.daemonToggle.checked = enabled;
+    const stopping = !enabled && running;
+    elements.daemonState.textContent = stopping ? '正在停止...' : (running ? '运行中' : (enabled ? '已启用，等待启动' : '未运行'));
+
+    elements.daemonInfo.classList.toggle('error', !!daemon.last_error && running);
+    elements.daemonInfo.replaceChildren();
+    const dot = document.createElement('span');
+    dot.className = 'claude-daemon-dot' + (running ? ' on' : '');
+    const head = document.createElement('div');
+    head.appendChild(dot);
+    head.appendChild(document.createTextNode(
+      running ? `正在监听会话日志${daemon.pid ? `（PID ${daemon.pid}）` : ''}` : '后台守护未运行'));
+    elements.daemonInfo.appendChild(head);
+
+    const debounce = daemon.debounce_seconds ?? config.daemon_debounce_seconds;
+    const poll = daemon.poll_seconds ?? config.daemon_poll_seconds;
+    const interval = daemon.interval_seconds ?? config.daemon_interval_seconds;
+    if (running || daemon.last_collect_at) {
+      if (daemon.last_collect_at) {
+        elements.daemonInfo.appendChild(daemonInfoLine('最近采集', formatDate(daemon.last_collect_at)));
+      }
+      const result = daemon.last_result;
+      if (result) {
+        elements.daemonInfo.appendChild(daemonInfoLine('上次结果',
+          `${formatNumber(result.tokens_collected || 0)} tokens · ${result.files_processed || 0} 个文件`));
+      }
+      if (daemon.collect_count) {
+        elements.daemonInfo.appendChild(daemonInfoLine('自动采集', `${daemon.collect_count} 次`));
+      }
+      elements.daemonInfo.appendChild(daemonInfoLine('参数',
+        `防抖 ${debounce ?? '-'} 秒 · 轮询 ${poll ?? '-'} 秒 · 周期兜底 ${interval ?? '-'} 秒`));
+      if (daemon.last_error) {
+        elements.daemonInfo.appendChild(daemonInfoLine('最近错误', daemon.last_error, 'error'));
+      }
+    } else {
+      elements.daemonInfo.appendChild(daemonInfoLine('参数',
+        `防抖 ${debounce ?? '-'} 秒 · 轮询 ${poll ?? '-'} 秒 · 周期兜底 ${interval ?? '-'} 秒`));
+    }
+  }
+
   // Update status cards
   async function updateStatus() {
     try {
@@ -2238,6 +2372,10 @@ function localPanel(entry, dialog, prefix) {
 
       const status = await response.json();
       claudeState.status = status;
+      if (status.config) {
+        claudeState.config = { ...claudeState.config, ...status.config };
+      }
+      renderDaemon(status);
 
       // Update status card
       if (!status.claude_exists) {
@@ -2278,18 +2416,12 @@ function localPanel(entry, dialog, prefix) {
       const response = await fetch('/data.json');
       if (response.ok) {
         const data = await response.json();
-        const today = new Date().toISOString().split('T')[0];
 
         // Find today's claude-code usage
         let todayTokens = 0;
-        if (data.usage && data.usage.sources) {
-          for (const source of data.usage.sources) {
-            if (source.source === 'claude-code' && source.day === today) {
-              todayTokens = source.tokens || 0;
-              break;
-            }
-          }
-        }
+        const sources = Array.isArray(data.today_sources) ? data.today_sources : [];
+        const claude = sources.find(source => source.name === 'Claude Code');
+        todayTokens = claude ? (claude.tokens || 0) : 0;
 
         elements.tokensValue.textContent = formatNumber(todayTokens);
         elements.tokensSubtext.textContent = '今日采集';
@@ -2393,7 +2525,7 @@ function localPanel(entry, dialog, prefix) {
 
       // Refresh data
       await updateStatus();
-      setTimeout(() => refresh(), 500);
+      setTimeout(() => refreshAll(), 500);
 
     } catch (error) {
       addHistoryEntry({ error: error.message });
@@ -2468,26 +2600,82 @@ function localPanel(entry, dialog, prefix) {
 
   // Save configuration
   async function saveConfig() {
-    // Note: This would need a backend endpoint to actually save the config file
-    // For now, just update local state
-    claudeState.config.enabled = elements.configEnabled.checked;
-    claudeState.config.max_file_size_mb = parseInt(elements.configMaxSize.value);
-    claudeState.config.exclude_patterns = elements.configExclude.value
-      .split(',')
-      .map(p => p.trim())
-      .filter(p => p);
+    const maxSize = parseFloat(elements.configMaxSize.value);
+    if (!Number.isFinite(maxSize) || maxSize <= 0) {
+      showMessage('最大文件大小必须是正数', 'error');
+      return;
+    }
+    const changes = {
+      enabled: elements.configEnabled.checked,
+      max_file_size_mb: maxSize,
+      exclude_patterns: elements.configExclude.value
+        .split(',')
+        .map(p => p.trim())
+        .filter(p => p)
+    };
 
-    showMessage('配置已保存（重启后生效）', 'success');
-    elements.configPanel.hidden = true;
+    elements.configSave.disabled = true;
+    try {
+      const result = await adminRequest('/claude-collector/config', changes);
+      claudeState.config = { ...claudeState.config, ...result.config };
+      if (claudeState.status) {
+        claudeState.status.config = result.config;
+        claudeState.status.daemon = result.daemon;
+      }
+      renderDaemon(claudeState.status);
+      showMessage('配置已保存', 'success');
+      elements.configPanel.hidden = true;
+    } catch (error) {
+      showMessage(error.userMessage || error.message || '保存失败', 'error');
+    } finally {
+      elements.configSave.disabled = false;
+    }
   }
 
   // Reset configuration
-  function resetConfig() {
-    if (confirm('确定要重置为默认配置吗？')) {
-      elements.configEnabled.checked = true;
-      elements.configMaxSize.value = 100;
-      elements.configExclude.value = '';
+  async function resetConfig() {
+    if (!confirm('确定要重置为默认配置吗？')) return;
+    const defaults = { enabled: true, max_file_size_mb: 100, exclude_patterns: [] };
+    elements.configReset.disabled = true;
+    try {
+      const result = await adminRequest('/claude-collector/config', defaults);
+      claudeState.config = { ...claudeState.config, ...result.config };
+      if (claudeState.status) {
+        claudeState.status.config = result.config;
+        claudeState.status.daemon = result.daemon;
+      }
+      elements.configEnabled.checked = claudeState.config.enabled;
+      elements.configMaxSize.value = claudeState.config.max_file_size_mb;
+      elements.configExclude.value = claudeState.config.exclude_patterns.join(', ');
+      renderDaemon(claudeState.status);
       showMessage('配置已重置', 'success');
+    } catch (error) {
+      showMessage(error.userMessage || error.message || '重置失败', 'error');
+    } finally {
+      elements.configReset.disabled = false;
+    }
+  }
+
+  // Background watcher on/off
+  async function toggleDaemon() {
+    const wanted = elements.daemonToggle.checked;
+    elements.daemonToggle.disabled = true;
+    try {
+      const result = await adminRequest('/claude-collector/daemon', { enabled: wanted });
+      claudeState.config = { ...claudeState.config, ...result.config };
+      if (claudeState.status) {
+        claudeState.status.config = result.config;
+        claudeState.status.daemon = result.daemon;
+      }
+      renderDaemon(claudeState.status);
+      showMessage(wanted ? '后台守护已开启' : '后台守护已关闭', 'success');
+      // The detached watcher needs a moment to claim its lock / release it on exit
+      setTimeout(() => updateStatus(), wanted ? 1500 : 2500);
+    } catch (error) {
+      elements.daemonToggle.checked = !wanted;
+      showMessage(error.userMessage || error.message || '操作失败', 'error');
+    } finally {
+      elements.daemonToggle.disabled = false;
     }
   }
 
@@ -2498,6 +2686,7 @@ function localPanel(entry, dialog, prefix) {
   elements.configClose.addEventListener('click', () => elements.configPanel.hidden = true);
   elements.configSave.addEventListener('click', saveConfig);
   elements.configReset.addEventListener('click', resetConfig);
+  elements.daemonToggle.addEventListener('change', toggleDaemon);
   elements.historyRefresh.addEventListener('click', () => {
     loadHistory();
     renderHistory();

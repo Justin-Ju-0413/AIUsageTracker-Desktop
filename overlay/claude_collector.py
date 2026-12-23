@@ -7,12 +7,17 @@ Usage:
     python claude_collector.py          # collect and merge
     python claude_collector.py --dry-run # show what would be collected
     python claude_collector.py --verbose # detailed logging
+    python claude_collector.py --daemon  # watch session logs in the background
 """
+import contextlib
+import fnmatch
 import json
 import logging
 import os
 import sys
 import tempfile
+import threading
+import time
 from argparse import ArgumentParser
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -27,9 +32,83 @@ HISTORY_PATH = Path(os.environ.get("AI_USAGE_TRACKER_HISTORY") or DEFAULT_HISTOR
 CONFIG_PATH = Path(ROAMING_DATA) / "token-usage-widget" / "claude-collector.json"
 SOURCE_ID = "claude-code"
 MAX_FILE_SIZE_MB = 100  # Skip files larger than this
+COLLECT_LOCK_NAME = ".claude-collector.lock"
+COLLECT_LOCK_WAIT = 30.0  # Seconds to wait for a concurrent collector run
 
 # Logging
 logger = logging.getLogger("claude_collector")
+
+
+class CollectBusy(RuntimeError):
+    """Another collector run holds the history lock."""
+
+
+_process_locks = {}
+_process_locks_guard = threading.Lock()
+
+
+def _process_lock(path: Path) -> threading.Lock:
+    """Return the per-process lock protecting one history lock file.
+
+    msvcrt refuses a byte-range lock for a second handle even inside the same
+    process, so threads must be serialized before the file lock is attempted.
+    """
+    key = os.path.normcase(os.path.normpath(str(path)))
+    with _process_locks_guard:
+        return _process_locks.setdefault(key, threading.Lock())
+
+
+@contextlib.contextmanager
+def collect_lock(history_path: Path, wait: float = COLLECT_LOCK_WAIT):
+    """Serialize read-merge-write collection across threads and processes.
+
+    The daemon, the dashboard's manual collect action and a one-shot launcher
+    run may overlap; without the lock two runs could read the same history,
+    parse the same new events and write the deltas twice.
+    """
+    path = Path(history_path).parent / COLLECT_LOCK_NAME
+    process_lock = _process_lock(path)
+    if not process_lock.acquire(timeout=wait):
+        raise CollectBusy("本机另一次采集尚未结束，请稍后重试。")
+    try:
+        try:
+            # Never create the directory here: a history path that does not
+            # exist yet means there is nothing to write either, and creating
+            # it would leave stray folders behind a misconfigured run.
+            stream = open(path, "a+b")
+        except OSError as error:
+            # A read-only or missing history directory cannot be written
+            # anyway; keep the previous single-process behaviour.
+            logger.warning(f"Cannot open collector lock {path}: {error}")
+            yield
+            return
+        with stream:
+            if os.name == "nt":
+                import msvcrt
+
+                stream.seek(0)
+                acquire = lambda: msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                unlock = lambda: msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                acquire = lambda: fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                unlock = lambda: fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+            deadline = time.monotonic() + wait
+            while True:
+                try:
+                    acquire()
+                    break
+                except OSError as error:
+                    if time.monotonic() >= deadline:
+                        raise CollectBusy("本机另一次采集尚未结束，请稍后重试。") from error
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                unlock()
+    finally:
+        process_lock.release()
 
 
 class CollectorConfig:
@@ -41,10 +120,15 @@ class CollectorConfig:
         'max_file_size_mb': MAX_FILE_SIZE_MB,
         'collect_subagents': True,
         'max_offset_entries': 1000,
+        # Optional background watcher (claude_daemon.py); off unless opted in.
+        'daemon_enabled': False,
+        'daemon_debounce_seconds': 5.0,
+        'daemon_poll_seconds': 1.0,
+        'daemon_interval_seconds': 300.0,
     }
 
-    def __init__(self, config_path: Path = CONFIG_PATH):
-        self.config_path = config_path
+    def __init__(self, config_path: Path = None):
+        self.config_path = Path(config_path) if config_path is not None else CONFIG_PATH
         self.config = self._load_config()
 
     def _load_config(self) -> dict:
@@ -77,8 +161,9 @@ class CollectorConfig:
         if not isinstance(config.get('enabled'), bool):
             raise ValueError("'enabled' must be boolean")
 
-        if not isinstance(config.get('exclude_patterns'), list):
-            raise ValueError("'exclude_patterns' must be a list")
+        if not isinstance(config.get('exclude_patterns'), list) or not all(
+                isinstance(pattern, str) and pattern for pattern in config['exclude_patterns']):
+            raise ValueError("'exclude_patterns' must be a list of non-empty strings")
 
         max_size = config.get('max_file_size_mb')
         if not isinstance(max_size, (int, float)) or max_size <= 0:
@@ -88,15 +173,71 @@ class CollectorConfig:
         if not isinstance(max_offsets, int) or max_offsets < 0:
             raise ValueError("'max_offset_entries' must be non-negative integer")
 
-    def save(self):
-        """Save current configuration to file."""
-        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        if not isinstance(config.get('daemon_enabled'), bool):
+            raise ValueError("'daemon_enabled' must be boolean")
+
+        limits = (
+            ('daemon_debounce_seconds', 0.0, 600.0),
+            ('daemon_poll_seconds', 0.2, 60.0),
+            ('daemon_interval_seconds', 0.0, 86400.0),
+        )
+        for key, low, high in limits:
+            value = config.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+                raise ValueError(f"'{key}' must be a number between {low} and {high}")
+
+    def save(self) -> bool:
+        """Atomically save the current configuration to file."""
         try:
-            with open(self.config_path, 'w', encoding='utf-8') as f:
-                json.dump(self.config, f, indent=2)
+            self.config_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(prefix=".claude-collector-", suffix=".tmp",
+                                             dir=self.config_path.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(self.config, f, ensure_ascii=False, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                for attempt in range(6):
+                    try:
+                        os.replace(temporary, self.config_path)
+                        temporary = None
+                        break
+                    except PermissionError:
+                        if attempt == 5:
+                            raise
+                        time.sleep(0.025 * (attempt + 1))
+            finally:
+                if temporary is not None:
+                    try:
+                        os.unlink(temporary)
+                    except OSError:
+                        pass
             logger.info(f"Config saved to {self.config_path}")
+            return True
         except OSError as e:
             logger.error(f"Failed to save config: {e}")
+            return False
+
+    def update(self, changes: dict) -> bool:
+        """Validate and persist a partial configuration change.
+
+        Raises ValueError when the merged configuration is invalid; the
+        in-memory configuration is left untouched in that case.
+        """
+        if not isinstance(changes, dict) or not changes:
+            raise ValueError("配置内容无效")
+        unknown = sorted(set(changes) - set(self.DEFAULT_CONFIG))
+        if unknown:
+            raise ValueError(f"未知配置项: {', '.join(unknown)}")
+        merged = self.config.copy()
+        merged.update(changes)
+        self._validate_config(merged)
+        previous = self.config
+        self.config = merged
+        if not self.save():
+            self.config = previous
+            return False
+        return True
 
     def __getitem__(self, key):
         return self.config[key]
@@ -207,6 +348,10 @@ class DiagnosticReport:
             'enabled': self.config['enabled'],
             'exclude_patterns': self.config['exclude_patterns'],
             'max_file_size_mb': self.config['max_file_size_mb'],
+            'daemon_enabled': self.config['daemon_enabled'],
+            'daemon_debounce_seconds': self.config['daemon_debounce_seconds'],
+            'daemon_poll_seconds': self.config['daemon_poll_seconds'],
+            'daemon_interval_seconds': self.config['daemon_interval_seconds'],
         }
 
     def _check_sessions(self) -> dict:
@@ -285,6 +430,9 @@ class DiagnosticReport:
         print(f"  Max file size: {cfg['max_file_size_mb']} MB")
         if cfg['exclude_patterns']:
             print(f"  Exclude patterns: {', '.join(cfg['exclude_patterns'])}")
+        print(f"  Background watcher: {'ON' if cfg['daemon_enabled'] else 'OFF'} "
+              f"(debounce {cfg['daemon_debounce_seconds']}s, poll {cfg['daemon_poll_seconds']}s, "
+              f"interval {cfg['daemon_interval_seconds']}s)")
 
         # Session Files
         print("\n[Session Files]")
@@ -419,7 +567,6 @@ class SessionScanner:
 
     def _is_excluded(self, path: Path, patterns: List[str]) -> bool:
         """Check if path matches any exclusion pattern."""
-        import fnmatch
         path_str = str(path)
         for pattern in patterns:
             if fnmatch.fnmatch(path_str, pattern) or fnmatch.fnmatch(path.name, pattern):
@@ -445,7 +592,19 @@ class EventParser:
             with open(file_path, 'r', encoding='utf-8') as f:
                 f.seek(start_offset)
 
-                for line_num, line in enumerate(f, start=1):
+                line_num = 0
+                while True:
+                    line = f.readline()
+                    if not line:
+                        break
+                    if not line.endswith('\n'):
+                        # Claude Code appends to session logs while they are
+                        # being read; leave an incomplete trailing line for the
+                        # next run instead of erroring on it or skipping it.
+                        break
+                    # Advance only past complete lines
+                    next_offset = f.tell()
+                    line_num += 1
                     line = line.strip()
                     if not line:
                         continue
@@ -459,8 +618,6 @@ class EventParser:
                         errors.append(f"{file_path.name}:{line_num}: JSON decode error: {e}")
                     except Exception as e:
                         errors.append(f"{file_path.name}:{line_num}: Parse error: {e}")
-
-                next_offset = f.tell()
 
         except FileNotFoundError:
             errors.append(f"File not found: {file_path}")
@@ -747,16 +904,26 @@ class HistoryManager:
                 f.flush()
                 os.fsync(f.fileno())
 
-            # Atomic replace
-            os.replace(temp_path, self.history_path)
+            # Atomic replace. On Windows a reader holding history.json open
+            # (the dashboard, an editor, a backup tool) blocks it briefly.
+            for attempt in range(6):
+                try:
+                    os.replace(temp_path, self.history_path)
+                    break
+                except PermissionError:
+                    if attempt == 5:
+                        raise
+                    time.sleep(0.025 * (attempt + 1))
+            temp_path = None
             logger.info(f"History updated: {self.history_path}")
 
         except Exception as e:
             # Clean up temp file on error
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
+            if temp_path is not None:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
             raise RuntimeError(f"Failed to write history.json: {e}")
 
 
@@ -777,7 +944,11 @@ class ClaudeCollector:
     def run(self) -> dict:
         """Execute collection cycle."""
         logger.info("Starting Claude Code usage collection")
+        with collect_lock(self.history_path):
+            return self._collect()
 
+    def _collect(self) -> dict:
+        """Read, parse and merge while the caller holds the collect lock."""
         # Read existing history
         history = self.history_manager.read()
         state_tracker = StateTracker(history)
@@ -892,7 +1063,19 @@ def main():
     parser.add_argument('--diagnose', action='store_true', help='Run diagnostic report and exit')
     parser.add_argument('--reset-offsets', action='store_true', help='Reset file offsets and re-collect from start')
     parser.add_argument('--config', type=Path, default=CONFIG_PATH, help='Config file path')
+    parser.add_argument('--daemon', action='store_true',
+                        help='Watch session logs in the background and collect incrementally')
     args = parser.parse_args()
+
+    if args.daemon:
+        # Imported lazily: claude_daemon imports this module for its classes.
+        import claude_daemon
+
+        return claude_daemon.main([
+            '--claude-dir', str(args.claude_dir),
+            '--history', str(args.history),
+            '--config', str(args.config),
+        ] + (['--verbose'] if args.verbose else []))
 
     # Setup logging
     level = logging.DEBUG if args.verbose else logging.INFO
