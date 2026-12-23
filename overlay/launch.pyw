@@ -44,6 +44,7 @@ WIDGET_PY = os.environ.get("AI_USAGE_TRACKER_WIDGET_PYTHON")
 if not WIDGET_PY and find_spec("webview") is not None:
     WIDGET_PY = PYTHONW
 CLAUDE_COLLECTOR = os.path.join(APP, "claude_collector.py")
+CLAUDE_DAEMON = os.path.join(APP, "claude_daemon.py")
 DASHBOARD_URL = "http://127.0.0.1:8765"
 DASHBOARD_GEOM = (650, 70, 460, 790)
 
@@ -437,6 +438,41 @@ def start_monitor(base):
     return True
 
 
+def claude_daemon_enabled(env=None):
+    """True when claude-collector.json opts into the background watcher."""
+    env = os.environ if env is None else env
+    roaming = env.get("APPDATA")
+    if not roaming:
+        return False
+    try:
+        from claude_collector import CollectorConfig
+
+        config_path = Path(roaming) / "token-usage-widget" / "claude-collector.json"
+        return bool(CollectorConfig(config_path)["daemon_enabled"])
+    except Exception:
+        return False
+
+
+def start_claude_daemon(base):
+    """Start the optional Claude background watcher unless one is already up."""
+    if not os.path.isfile(CLAUDE_DAEMON) or not claude_daemon_enabled(base):
+        return False
+    try:
+        import claude_daemon
+
+        if claude_daemon.daemon_running():
+            print("Claude background watcher already running")
+            return True
+    except Exception:
+        pass
+    try:
+        print("Claude background watcher pid=", spawn(PYTHONW, APP, base, [CLAUDE_DAEMON, "--managed"]).pid)
+        return True
+    except Exception as e:
+        print(f"  Warning: could not start Claude background watcher: {e}")
+        return False
+
+
 def main():
     base = clean_env()
 
@@ -466,6 +502,9 @@ def main():
             print("  Warning: collector timed out")
         except Exception as e:
             print(f"  Warning: collector failed: {e}")
+
+    # Optional background watcher (daemon_enabled in claude-collector.json)
+    start_claude_daemon(base)
 
     # The optional Codex launcher starts both the default widget and its sync process.
     collector_entry = WIDGET

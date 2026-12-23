@@ -59,7 +59,45 @@ python overlay/claude_collector.py --diagnose
 
 # 重置文件偏移量（全量重新采集）
 python overlay/claude_collector.py --reset-offsets
+
+# 后台守护模式（监听会话日志变化，静默后自动增量采集）
+python overlay/claude_collector.py --daemon
 ```
+
+### 后台守护模式
+
+`claude_daemon.py`（也可通过 `claude_collector.py --daemon` 启动）每 1 秒对 `~/.claude/projects/**/*.jsonl` 做一次 `stat` 快照；发现新增或追加的会话日志后，等待写入停止 5 秒（防抖），再把这段时间内的变更合并为一次增量采集。持续写入的会话不会饿死：超过兜底周期（默认 300 秒）后仍会采集一次。
+
+只使用标准库（`msvcrt`/`fcntl` 文件锁 + 轮询），不需要 `watchdog`。默认关闭，可在设置中心 → Claude Code 采集 → **后台守护** 开关中启用，或在 `claude-collector.json` 中设置 `"daemon_enabled": true`。
+
+```powershell
+# 前台运行（Ctrl+C 优雅退出）
+python overlay/claude_daemon.py
+
+# 由设置中心/启动器拉起：配置中关闭 daemon_enabled 时自动退出
+python overlay/claude_daemon.py --managed
+
+# 只执行一次采集并退出
+python overlay/claude_daemon.py --once
+
+# 打印守护进程状态（JSON）
+python overlay/claude_daemon.py --status
+```
+
+**生命周期**：
+
+- **单实例**：`.claude-daemon.lock` 文件锁保证同一份 `history.json` 只有一个守护进程；重复启动会直接退出（退出码 0）。
+- **优雅退出**：`SIGINT` / `SIGTERM` / `SIGBREAK` 会设置停止事件并写入 `"stopped"` 状态；Windows 下设置中心关闭开关时写入 `claude-daemon.stop`，守护进程在下一次轮询时读取并删除该文件后退出。
+- **配置热加载**：守护进程在每次轮询时检测 `claude-collector.json` 的修改时间，变更后自动重新加载；`--managed` 模式在 `daemon_enabled` 变为 `false` 时退出。
+- **启动器自动运行**：`launch.pyw` 在 `daemon_enabled` 为 `true` 且没有守护进程运行时，以 `--managed` 分离启动它（不弹窗）。
+- **状态文件**：`%APPDATA%\token-usage-widget\claude-daemon.json`（pid、state、最近采集时间、最近结果、采集次数、最近错误）；日志 `claude-daemon.log`（512 KB × 1 滚动）。
+
+守护模式额外配置项：
+
+- `daemon_enabled` (bool): 是否启用后台守护，默认 `false`
+- `daemon_debounce_seconds` (number, 0–600): 写入停止后等待多久再采集，默认 `5`
+- `daemon_poll_seconds` (number, 0.2–60): 轮询间隔，默认 `1`
+- `daemon_interval_seconds` (number, 0–86400): 持续写入时的兜底采集周期，`0` 表示关闭兜底，默认 `300`
 
 ### 配置文件
 
@@ -296,8 +334,10 @@ total_tokens = input_tokens + cache_creation_input_tokens + output_tokens
 ### 并发安全
 
 - 多进程可同时读取 history.json（Dashboard、Widget）
-- 写入使用原子操作（temp file + `os.replace()`）
-- 无需显式文件锁
+- 写入使用原子操作（temp file + `os.replace()`，Windows 上短暂被占用时会重试）
+- 采集的“读取 → 解析 → 合并 → 写入”全程持有 `.claude-collector.lock` 文件锁（进程内先加 `threading.Lock`，再加 `msvcrt.locking` / `fcntl.flock`），避免守护进程、面板“立即采集”和启动器同步采集重叠时重复计数
+- 等锁超过 30 秒会抛出 `CollectBusy`（面板返回错误提示，守护进程记录 `last_error` 后继续下一轮）
+- 会话日志末尾尚未写完的 JSONL 行会留到下一次采集再解析
 
 ### 时区处理
 
@@ -345,19 +385,35 @@ total_tokens = input_tokens + cache_creation_input_tokens + output_tokens
    - 包含 Claude 目录、history 文件、会话文件详情
    - 提供具体建议（如重置 offsets）
 
+4. **后台守护**：
+   - 开关启用/关闭后台守护（持久化到 `daemon_enabled`）
+   - 显示运行状态（PID）、最近采集时间、上次结果、自动采集次数、防抖/轮询/兜底参数和最近错误
+   - 开启后守护进程由面板分离启动，关闭时写入停止文件
+
+5. **配置保存**：
+   - “保存配置” / “重置配置” 通过带设置令牌的接口写回 `claude-collector.json`
+
 ### API 端点
 
 **GET `/claude-collector/status`**
 - 获取采集器状态
-- 返回：enabled, claude_exists, projects_exists, total_files, total_size_mb, newest_session, recommendations
+- 返回：enabled, claude_exists, projects_exists, total_files, total_size_mb, newest_session, recommendations, config（含 daemon_* 配置）, daemon（守护进程状态）
 
 **GET `/claude-collector/diagnose`**
 - 运行完整诊断报告
-- 返回：与 `--diagnose` 命令相同的详细信息
+- 返回：与 `--diagnose` 命令相同的详细信息，并附带 `daemon` 状态
 
 **POST `/claude-collector/collect`**
 - 执行采集任务
 - 返回：files_processed, files_skipped, tokens_collected, errors (前 5 条)
+
+**POST `/claude-collector/config`**（需要 `X-Settings-Token` 与同源 `Origin`）
+- 请求体：`{enabled, max_file_size_mb, exclude_patterns}` 的任意子集
+- 返回：`{ok, config, daemon}`；未知键或无效值返回 400，保存失败返回 503
+
+**POST `/claude-collector/daemon`**（需要 `X-Settings-Token` 与同源 `Origin`）
+- 请求体：`{"enabled": true|false}`（必须为布尔值）
+- 返回：`{ok, config, daemon}`；开启时启动守护进程（已在运行则不重复启动），关闭时请求其优雅退出
 
 ### 位置
 
@@ -366,7 +422,7 @@ total_tokens = input_tokens + cache_creation_input_tokens + output_tokens
 ## 未来增强
 
 - [ ] 通过 Anthropic API 查询配额状态
-- [ ] 实时监控模式（文件系统 watcher）
+- [x] **实时监控模式（后台守护 + 防抖增量采集）**（P3 完成，标准库轮询实现）
 - [ ] 离线核对机制（类似 Codex 的 ccusage）
 - [x] **缓存 token 详细拆分**（Phase 2 完成）
 - [x] **智能增量扫描（mtime 跟踪）**（Phase 2 完成）
@@ -374,6 +430,16 @@ total_tokens = input_tokens + cache_creation_input_tokens + output_tokens
 - [x] **诊断报告**（Phase 1 完成）
 
 ## 变更日志
+
+### 后台守护模式 (2026-12-23)
+- ✅ 新增 `overlay/claude_daemon.py`：轮询 `*.jsonl` 变化，写入停止后按防抖（默认 5 秒）合并为一次增量采集
+- ✅ 持续写入兜底周期（默认 300 秒），持续活跃的会话也会被采集
+- ✅ 单实例文件锁、停止文件、`SIGINT`/`SIGTERM`/`SIGBREAK` 优雅退出、`--managed` 配置关闭即退出
+- ✅ 采集全程持有 `.claude-collector.lock`，守护进程/面板/启动器重叠运行不会重复计数；未写完的 JSONL 尾行留待下次解析
+- ✅ 配置新增 `daemon_enabled`、`daemon_debounce_seconds`、`daemon_poll_seconds`、`daemon_interval_seconds`，`CollectorConfig.update()` 校验并原子持久化
+- ✅ 设置中心新增“后台守护”开关与状态显示；配置保存/重置改为真正写回配置文件（需设置令牌）
+- ✅ `launch.pyw` 在开启守护时自动启动；发布包包含 `claude_collector.py` 与 `claude_daemon.py`
+- ✅ 新增 `tests/test_claude_daemon_offline.py`（防抖、生命周期、锁、状态、配置、面板接口）
 
 ### 增量准确性修复 (2026-12-23)
 - ✅ offset 清理只移除已删除文件的条目，不再驱逐仍存在的文件（修复多次采集后 token 持续增长）

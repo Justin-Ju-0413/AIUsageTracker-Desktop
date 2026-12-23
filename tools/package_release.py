@@ -19,6 +19,8 @@ FILES = (
     "README.md",
     "docs/assets/dashboard-demo.png",
     "docs/release.md",
+    "overlay/claude_collector.py",
+    "overlay/claude_daemon.py",
     "overlay/codex_check.py",
     "overlay/dashboard.html",
     "overlay/dashboard.py",
