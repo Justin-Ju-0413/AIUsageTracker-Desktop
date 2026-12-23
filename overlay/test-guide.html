@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Claude UI 测试指南</title>
+    <style>
+        body {
+            font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+            max-width: 900px;
+            margin: 40px auto;
+            padding: 20px;
+            background: #faf7ef;
+            color: #302b26;
+        }
+        h1 {
+            color: #984a34;
+            border-bottom: 3px solid #984a34;
+            padding-bottom: 10px;
+        }
+        h2 {
+            color: #536e50;
+            margin-top: 30px;
+        }
+        .step {
+            background: white;
+            border-left: 4px solid #85591d;
+            padding: 15px 20px;
+            margin: 15px 0;
+            border-radius: 4px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.05);
+        }
+        .step h3 {
+            margin-top: 0;
+            color: #984a34;
+        }
+        .checklist {
+            list-style: none;
+            padding-left: 0;
+        }
+        .checklist li {
+            padding: 8px 0;
+            padding-left: 30px;
+            position: relative;
+        }
+        .checklist li:before {
+            content: "☐";
+            position: absolute;
+            left: 0;
+            font-size: 20px;
+            color: #536e50;
+        }
+        code {
+            background: #f3ede2;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-family: 'Consolas', 'Monaco', monospace;
+        }
+        .btn {
+            display: inline-block;
+            background: linear-gradient(135deg, #984a34 0%, #b55a40 100%);
+            color: white;
+            padding: 12px 24px;
+            border-radius: 8px;
+            text-decoration: none;
+            font-weight: 600;
+            margin: 10px 5px;
+            box-shadow: 0 2px 8px rgba(152,74,52,0.3);
+        }
+        .btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(152,74,52,0.4);
+        }
+        .feature-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 15px;
+            margin: 20px 0;
+        }
+        .feature-card {
+            background: white;
+            padding: 15px;
+            border-radius: 8px;
+            border-left: 3px solid #536e50;
+        }
+        .feature-card h4 {
+            margin-top: 0;
+            color: #536e50;
+        }
+        .screenshot-placeholder {
+            background: #dbd1c3;
+            border: 2px dashed #655b51;
+            border-radius: 8px;
+            padding: 40px;
+            text-align: center;
+            color: #655b51;
+            margin: 20px 0;
+        }
+    </style>
+</head>
+<body>
+    <h1>🎨 Claude Code 采集器 - 新 UI 测试指南</h1>
+
+    <div class="step">
+        <h3>📍 快速开始</h3>
+        <p>预览服务器已在 <code>http://localhost:8766</code> 运行</p>
+        <a href="http://localhost:8766/dashboard.html" class="btn" target="_blank">打开 Dashboard</a>
+    </div>
+
+    <h2>测试步骤</h2>
+
+    <div class="step">
+        <h3>1️⃣ 打开设置面板</h3>
+        <ul class="checklist">
+            <li>点击页面右上角的 <strong>"设置"</strong> 按钮</li>
+            <li>设置对话框应该弹出</li>
+        </ul>
+    </div>
+
+    <div class="step">
+        <h3>2️⃣ 切换到 Claude Code 标签</h3>
+        <ul class="checklist">
+            <li>在标签栏中找到 <strong>"Claude Code"</strong> 标签</li>
+            <li>点击该标签切换视图</li>
+            <li>确认标签变为选中状态（高亮）</li>
+        </ul>
+    </div>
+
+    <div class="step">
+        <h3>3️⃣ 验证状态卡片</h3>
+        <p>应该看到三个彩色状态卡片：</p>
+        <div class="feature-grid">
+            <div class="feature-card">
+                <h4>📊 采集状态</h4>
+                <p>左边框：红色<br>显示：正常/未安装/未配置</p>
+            </div>
+            <div class="feature-card">
+                <h4>📁 会话文件</h4>
+                <p>左边框：琥珀色<br>显示：文件数 + 总大小</p>
+            </div>
+            <div class="feature-card">
+                <h4>🪙 Token 统计</h4>
+                <p>左边框：绿色<br>显示：今日采集量</p>
+            </div>
+        </div>
+        <ul class="checklist">
+            <li>卡片有渐变背景</li>
+            <li>Hover 时卡片上浮（-2px）</li>
+            <li>图标清晰可见</li>
+        </ul>
+    </div>
+
+    <div class="step">
+        <h3>4️⃣ 测试操作按钮</h3>
+        <ul class="checklist">
+            <li><strong>▶ 立即采集</strong>：红色渐变按钮，主要操作</li>
+            <li><strong>🔍 系统诊断</strong>：灰色按钮，次要操作</li>
+            <li><strong>⚙️ 配置</strong>：灰色按钮，打开配置面板</li>
+            <li>Hover 时按钮有反馈效果</li>
+        </ul>
+    </div>
+
+    <div class="step">
+        <h3>5️⃣ 检查历史记录</h3>
+        <ul class="checklist">
+            <li>历史记录区域显示 "暂无采集记录" 或历史条目</li>
+            <li>如果有记录，每条包含时间戳和结果</li>
+            <li>成功记录有绿色左边框和徽章</li>
+            <li>失败记录有红色左边框和徽章</li>
+            <li>点击 "刷新" 按钮可以重新加载</li>
+        </ul>
+    </div>
+
+    <div class="step">
+        <h3>6️⃣ 打开配置面板</h3>
+        <ul class="checklist">
+            <li>点击 <strong>"⚙️ 配置"</strong> 按钮</li>
+            <li>配置面板应该展开显示</li>
+            <li>看到三个配置选项：
+                <ul>
+                    <li>启用采集器（Toggle 开关）</li>
+                    <li>最大文件大小（数字输入框）</li>
+                    <li>排除模式（文本输入框）</li>
+                </ul>
+            </li>
+            <li>点击 Toggle 开关，滑块应该滑动</li>
+            <li>点击 "关闭" 链接，面板应该收起</li>
+        </ul>
+    </div>
+
+    <div class="step">
+        <h3>7️⃣ 测试响应式设计</h3>
+        <ul class="checklist">
+            <li>将浏览器窗口缩小到手机宽度（<400px）</li>
+            <li>卡片应该变为单列布局</li>
+            <li>按钮应该变为纵向堆叠</li>
+            <li>内容仍然清晰可读</li>
+        </ul>
+    </div>
+
+    <div class="step">
+        <h3>8️⃣ 验证动画效果</h3>
+        <ul class="checklist">
+            <li>Hover 卡片时：上浮 + 阴影加深</li>
+            <li>Hover 按钮时：主按钮上浮，次按钮边框变深</li>
+            <li>Hover 历史记录：背景色变深</li>
+            <li>消息通知：从上方滑入动画</li>
+        </ul>
+    </div>
+
+    <h2>预期结果</h2>
+
+    <div class="screenshot-placeholder">
+        <strong>📸 视觉检查点</strong><br><br>
+        整体应呈现现代化卡片式布局<br>
+        配色：暖红色（主色调）+ 琥珀色（信息）+ 翠绿色（成功）<br>
+        所有元素有适当的圆角和间距<br>
+        交互有流畅的动画反馈
+    </div>
+
+    <h2>已知状态</h2>
+
+    <div class="step">
+        <h3>⚠️ 注意事项</h3>
+        <p>由于这是静态 HTML 预览，以下功能不可用：</p>
+        <ul>
+            <li>❌ API 调用（/claude-collector/*）将失败</li>
+            <li>❌ 状态卡片显示默认值</li>
+            <li>❌ 点击 "立即采集" 会报错</li>
+            <li>❌ 点击 "诊断" 会报错</li>
+            <li>✅ UI 组件、样式、布局可以完整测试</li>
+            <li>✅ 配置面板的展开/收起可以测试</li>
+            <li>✅ localStorage 历史记录功能可以测试</li>
+        </ul>
+    </div>
+
+    <h2>完整功能测试</h2>
+
+    <div class="step">
+        <p>要测试完整功能（包含 API 调用），需要启动完整的 Dashboard 服务：</p>
+        <pre><code>python launch.pyw</code></pre>
+        <p>然后在实际 Dashboard 中执行以上所有测试步骤。</p>
+    </div>
+
+    <h2>测试完成清单</h2>
+
+    <div class="feature-grid">
+        <div class="feature-card">
+            <h4>✅ 视觉设计</h4>
+            <ul class="checklist">
+                <li>卡片布局</li>
+                <li>配色方案</li>
+                <li>图标显示</li>
+                <li>圆角阴影</li>
+            </ul>
+        </div>
+        <div class="feature-card">
+            <h4>✅ 交互反馈</h4>
+            <ul class="checklist">
+                <li>Hover 动画</li>
+                <li>按钮状态</li>
+                <li>面板展开</li>
+                <li>标签切换</li>
+            </ul>
+        </div>
+        <div class="feature-card">
+            <h4>✅ 响应式</h4>
+            <ul class="checklist">
+                <li>桌面布局</li>
+                <li>移动布局</li>
+                <li>卡片重排</li>
+                <li>按钮堆叠</li>
+            </ul>
+        </div>
+        <div class="feature-card">
+            <h4>✅ 组件完整性</h4>
+            <ul class="checklist">
+                <li>3个状态卡片</li>
+                <li>3个操作按钮</li>
+                <li>历史记录列表</li>
+                <li>配置面板</li>
+            </ul>
+        </div>
+    </div>
+
+    <hr style="margin: 40px 0; border: 0; border-top: 2px solid #dbd1c3;">
+
+    <p style="text-align: center; color: #655b51;">
+        <strong>设计理念:</strong> Simple, Modern, Powerful - 简洁、现代、强大 ✨
+    </p>
+</body>
+</html>
